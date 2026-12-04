@@ -59,8 +59,16 @@ def _send(to: str, subject: str, text: str, html: str):
     msg["Message-ID"] = make_msgid(domain=sender.partition("@")[2] or None)
     msg.set_content(text)
     msg.add_alternative(html, subtype="html")
-    with smtplib.SMTP(host, int(os.environ.get("SMTP_PORT", 587)), timeout=15) as server:
-        server.starttls()
+    port = int(os.environ.get("SMTP_PORT", 587))
+    # 465 = SSL from the first byte (e.g. Hostinger); 587 / 25 = plain, then STARTTLS. Using STARTTLS on 465 makes
+    # the server close the connection ("Connection unexpectedly closed", 4 Dec).
+    if port == 465:
+        server = smtplib.SMTP_SSL(host, port, timeout=15)
+    else:
+        server = smtplib.SMTP(host, port, timeout=15)
+    with server:
+        if port != 465:
+            server.starttls()
         server.login(user, _smtp_password())
         server.send_message(msg)
 

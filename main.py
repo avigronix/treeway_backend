@@ -125,11 +125,7 @@ async def rate_limiter(request: Request, call_next):
             hit = _route_limit(ROUTE_MEMBER_LIMITS, path) if request.method != "GET" else None
             if hit:
                 keys.append((f"rate:m:{member}:{hit[0]}", hit[1] * RATE_LIMIT_MULTIPLIER, False))
-        pipe = redis_client.pipeline()
-        for key, _, _ in keys:
-            pipe.incr(key)
-            pipe.expire(key, WINDOW, nx=True)
-        counts = (await pipe.execute())[::2]
+        counts = await rate_counts([k for k, _, _ in keys], WINDOW)
         for (key, limit, flood), count in zip(keys, counts):
             if count > limit:
                 if flood:

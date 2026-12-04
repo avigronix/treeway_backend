@@ -536,14 +536,38 @@ RATE_LIMIT_MULTIPLIER = max(1, int(os.environ.get("RATE_LIMIT_MULTIPLIER", 1))) 
 LIMIT_MSG = "Too many tries. Please wait a minute and try again."
 
 
+# INCR + set the expiry in one step, on ANY Redis (EXPIRE ... NX needs Redis 7; the server has 6: 4 Dec the
+# limits were silently skipped there). A key that somehow has no expiry gets one here too.
+_RATE_INCR = """
+local out = {}
+for i, k in ipairs(KEYS) do
+  local n = redis.call('INCR', k)
+  if redis.call('TTL', k) < 0 then redis.call('EXPIRE', k, ARGV[1]) end
+  out[i] = n
+end
+return out
+"""
+
+
+async def rate_counts(keys: List[str], window: int) -> List[int]:
+    """One more hit on each key (expires `window` s after its first hit). Returns the new counts."""
+    return [int(n) for n in await redis_client.eval(_RATE_INCR, len(keys), *keys, window)]
+
+
+# GET + DEL in one step on any Redis (GETDEL needs 6.2).
+_GET_DEL = "local v = redis.call('GET', KEYS[1]); if v then redis.call('DEL', KEYS[1]) end; return v"
+
+
+async def take_once(key: str) -> Optional[str]:
+    """The value, and the key is gone: two requests at once never both get it."""
+    return await redis_client.eval(_GET_DEL, 1, key)
+
+
 async def hit_limit(key: str, limit: int, window: int = 60, msg: str = LIMIT_MSG) -> None:
     """Counts one try for `key` (an account, mobile or member) and answers 429 above `limit` per `window` s.
     Redis down: the app keeps working (logged)."""
     try:
-        pipe = redis_client.pipeline()
-        pipe.incr(f"rate:id:{key}")
-        pipe.expire(f"rate:id:{key}", window, nx=True)
-        count = (await pipe.execute())[0]
+        count = (await rate_counts([f"rate:id:{key}"], window))[0]
     except Exception as e:  # noqa: BLE001
         logger.warning("hit_limit skipped: %s", e)
         return

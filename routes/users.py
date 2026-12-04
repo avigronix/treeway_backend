@@ -241,7 +241,7 @@ async def reset_password(body: ResetPasswordModel):
 @userApi.post("/users/password-reset/link", response_model=R.Envelope[R.NoData])
 async def reset_password_by_link(body: LinkResetModel):
     """The link the admin sent ('Send password reset'): works once, for 24 hours; ends every session."""
-    uid = await redis_client.getdel(f"pwreset:{body.token}")
+    uid = await take_once(f"pwreset:{body.token}")
     if not uid:
         fail(400, "This link has expired or was already used. Ask Treeway support for a new one.", "LinkExpired")
     user = await cpo.fetch_one("SELECT id, user_code, mobile, email, status FROM users WHERE id = $1", int(uid))
