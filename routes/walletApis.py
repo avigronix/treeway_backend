@@ -3,6 +3,7 @@ import asyncpg
 from adminApproval import ask_second_admin, needs_second_admin, waiting_response
 from base import *
 from models import responses as R
+from gullakEngine import PRICE as GULLAK_PRICE, buy_gullak
 from mlmEngine import activate_user, company_add, issue_pins, wallet_move
 from models.model import AdminDebitModel, P2PModel, PaymentRequestModel, ReviewModel, WithdrawModel, WithdrawReviewModel
 
@@ -107,7 +108,7 @@ async def level_income(level: Optional[int] = Query(None, ge=1, le=25), cursor: 
 # ================================================================ money in (UTR + screenshot)
 @walletApi.post("/wallet/payment-request", response_model=R.Envelope[R.Created], status_code=201)
 async def payment_request(request: Request, user=Depends(tokenRequired())):
-    """One form for: activate my ID, add funds, buy PINs. Admin checks the UTR and approves."""
+    """One form for: activate my ID, add funds, buy PINs, buy the ₹100 Gullak. Admin checks the UTR and approves."""
     data, form = await read_form(request, PaymentRequestModel)
     s = await get_settings()
     purpose = data["purpose"]
@@ -116,6 +117,15 @@ async def payment_request(request: Request, user=Depends(tokenRequired())):
         if user["status"] != "inactive":
             fail(400, "Your ID is already active.")
         amount = s["activation_amount"]
+    elif purpose == "gullak":
+        # Active or inactive (Vinay + bhaiya, 4 Dec); one Gullak per member, ever.
+        if not s["gullak"]["enabled"]:
+            fail(403, "Gullak is closed right now.", "Coming soon")
+        if user["status"] not in ("active", "inactive"):
+            fail(403, "This ID cannot buy a Gullak.")
+        if await cpo.fetch_val("SELECT 1 FROM gullak_accounts WHERE user_id = $1", user["id"]):
+            fail(409, "You already have a Gullak.")
+        amount = GULLAK_PRICE
     else:
         if user["status"] != "active":
             fail(403, "Activate your ID first.")
@@ -139,6 +149,8 @@ async def payment_request(request: Request, user=Depends(tokenRequired())):
         (UPLOAD_ROOT / receipt).unlink(missing_ok=True)
         if e.constraint_name == "payment_requests_one_activation_uq":
             fail(409, "Your activation request is already waiting for approval.")
+        if e.constraint_name == "payment_requests_one_gullak_uq":
+            fail(409, "Your Gullak request is already waiting for approval.")
         fail(409, "This UTR is already used. Please check the number.")
     return respond({"msg": "Request sent. Our team will check it soon.", "status": 201,
                     "data": {"id": req_id, "amount": rupees(amount)}})
@@ -150,7 +162,7 @@ async def my_payment_requests(purpose: Optional[str] = None, cursor: Optional[st
     sql = ("SELECT id, purpose, amount, pin_qty, utr, receipt_path, status, admin_remark, created_at, reviewed_at, id AS _k "
            "FROM payment_requests WHERE user_id = $1")
     args: List[Any] = [user["id"]]
-    if purpose in ("activation", "fund", "pins"):
+    if purpose in ("activation", "fund", "pins", "gullak"):
         args.append(purpose)
         sql += " AND purpose = $2"
     data = await cpo.paginate(sql, *args, page=page, limit=limit, cursor=cursor)
@@ -169,7 +181,7 @@ async def admin_payment_requests(status: str = "pending", purpose: Optional[str]
            "FROM payment_requests p JOIN users u ON u.id = p.user_id LEFT JOIN users s ON s.id = u.sponsor_id "
            "LEFT JOIN users r ON r.id = p.reviewed_by WHERE p.status = $1")
     args: List[Any] = [status]
-    if purpose in ("activation", "fund", "pins"):
+    if purpose in ("activation", "fund", "pins", "gullak"):
         args.append(purpose)
         sql += f" AND p.purpose = ${len(args)}"
     if search:
@@ -213,6 +225,8 @@ async def approve_payment(conn, req: Dict, admin_id: int, remark: Optional[str])
             note = " ID was already active, so the money went to the Fund Wallet."
     elif req["purpose"] == "fund":
         await wallet_move(conn, req["user_id"], "fund", req["amount"], "fund_add", ref, {"utr": req["utr"]})
+    elif req["purpose"] == "gullak":
+        await buy_gullak(conn, req["user_id"], req["id"])
     else:
         await issue_pins(conn, req["user_id"], req["pin_qty"], "payment")
     await cpo.execute(
@@ -253,8 +267,9 @@ async def _withdraw_checks(user_id: int, amount: Optional[int] = None) -> Dict:
     u = await cpo.fetch_one("SELECT * FROM users WHERE id = $1", user_id)
     if u["status"] != "active":
         fail(403, "Activate your ID first.")
-    if not u["pan"] or not u["bank_account"] or not u["bank_ifsc"]:
-        fail(400, "Add your PAN and bank details first.")
+    # Bank OR UPI (UPI ID or QR) is enough (Vinay, 4 Dec); PAN always.
+    if not u["pan"] or not ((u["bank_account"] and u["bank_ifsc"]) or u["upi_id"] or u["upi_qr"]):
+        fail(400, "Add your PAN and your bank details or UPI first.")
     if u["bank_updated_at"] and now_utc() - u["bank_updated_at"] < timedelta(hours=24):
         fail(400, "Bank details were changed recently. You can withdraw 24 hours after the change.")
     if await cpo.count("withdrawals", {"user_id": user_id, "status": "pending"}):
@@ -281,7 +296,7 @@ async def withdrawal_request(body: WithdrawModel, user=Depends(tokenRequired(act
     u = await _withdraw_checks(user["id"], amount)
     await check_otp("withdraw", user["id"], body.otp)
     bank = {"holder": u["bank_holder"], "account": u["bank_account"], "ifsc": u["bank_ifsc"],
-            "branch": u["bank_branch"], "pan": u["pan"]}
+            "branch": u["bank_branch"], "pan": u["pan"], "upi_id": u["upi_id"], "upi_qr": u["upi_qr"]}
     try:
         async with cpo.transaction() as conn:
             wd_id = await cpo.insertion("withdrawals", {"user_id": user["id"], "amount": amount, "bank": bank}, conn=conn)
@@ -289,7 +304,7 @@ async def withdrawal_request(body: WithdrawModel, user=Depends(tokenRequired(act
             await wallet_move(conn, user["id"], "income", -amount, "withdrawal", f"wd:{wd_id}", {"withdrawal_id": wd_id})
     except asyncpg.UniqueViolationError:
         fail(409, "You already have a withdrawal waiting. Please wait for it.")
-    return respond({"msg": "Withdrawal requested. Our team will pay it to your bank.", "status": 201,
+    return respond({"msg": "Withdrawal requested. Our team will pay it to your bank or UPI.", "status": 201,
                     "data": {"id": wd_id, "amount": rupees(amount)}})
 
 
@@ -297,7 +312,8 @@ async def withdrawal_request(body: WithdrawModel, user=Depends(tokenRequired(act
 async def my_withdrawals(cursor: Optional[str] = Query(None, max_length=200), page: int = 1, limit: int = 20,
                         user=Depends(tokenRequired())):
     data = await cpo.paginate(
-        "SELECT id, amount, status, utr, admin_remark, bank->>'account' AS account, created_at, reviewed_at, id AS _k "
+        "SELECT id, amount, status, utr, admin_remark, bank->>'account' AS account, bank->>'upi_id' AS upi_id, "
+        "created_at, reviewed_at, id AS _k "
         "FROM withdrawals WHERE user_id = $1", user["id"], page=page, limit=limit, cursor=cursor)
     for r in data["rows"]:
         r["amount"], r["account"] = rupees(r["amount"]), mask_account(r["account"])

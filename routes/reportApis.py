@@ -237,9 +237,9 @@ async def export_csv(name: str, fy: Optional[str] = None, quarter: Optional[str]
     elif name == "withdrawals":
         # Bank upload format first: name, account, IFSC, amount.
         header = ["Account holder", "Account number", "IFSC", "Amount", "ID", "Member", "PAN", "Status", "UTR",
-                  "Requested", "Paid / rejected"]
+                  "Requested", "Paid / rejected", "UPI ID"]
         sql = (f"SELECT w.bank->>'holder', w.bank->>'account', w.bank->>'ifsc', {rs.format('w.amount')}, u.user_code, "
-               f"u.full_name, w.bank->>'pan', w.status, w.utr, w.created_at, w.reviewed_at FROM withdrawals w "
+               f"u.full_name, w.bank->>'pan', w.status, w.utr, w.created_at, w.reviewed_at, w.bank->>'upi_id' FROM withdrawals w "
                f"JOIN users u ON u.id = w.user_id WHERE ($1::text IS NULL OR w.status = $1) ORDER BY w.id")
         args = (status,)
     elif name == "pins":

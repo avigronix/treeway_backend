@@ -1,7 +1,8 @@
-"""Gullak savings (SRS 6; Vinay, 15 Oct 2026). Built, switched OFF by the setting gullak.enabled.
+"""Gullak (SRS 6; Vinay 15 Oct, changed 4 Dec): ₹100 by UTR (gullakEngine: ₹50 sponsor + ₹50 autopool), then savings.
 
-- Open once: ₹100 from the Income Wallet (company income).
-- Deposit any amount from the Income Wallet; 3% is taken inside it (₹1,000 taken -> ₹970 in the Gullak).
+- Bought once, by an active or inactive member: payment request purpose 'gullak', the admin approves.
+- Deposit any amount of your own earnings from the Income Wallet; the charge is the setting deposit_charge_percent
+  (0 since 4 Dec; it was 3%: ₹1,000 taken -> ₹970 in the Gullak).
 - Interest: simple, per deposit, amount x rate x days / 365 (paise rounded down), only if that deposit is
   withdrawn on or after its 6-month date; earlier = no interest. Rate and 6-month date are fixed per deposit
   on the day it is made, so later setting changes apply only to new deposits.
@@ -15,6 +16,7 @@ Money held in Gullaks is members' money: company_ledger 'gullak_held' (kept out 
 from datetime import date
 
 from base import *
+from gullakEngine import PRICE as GULLAK_PRICE
 from mlmEngine import company_add, wallet_move
 from models import responses as R
 from models.model import GullakDepositModel
@@ -57,15 +59,42 @@ def _deposit_out(d: Dict, today: date) -> Dict:
             "interest_tds": rupees(d["interest_tds"]) if d["interest_tds"] is not None else None}
 
 
+def spot_level(position: int) -> int:
+    """Spot 1 is level 1, spots 2-3 level 2, 4-7 level 3 ..."""
+    return position.bit_length()
+
+
+async def _autopool_for(user_id: int) -> Dict:
+    spots = await cpo.fetch_all("SELECT position, kind, children, full_at, created_at FROM autopool_nodes "
+                                "WHERE user_id = $1 ORDER BY position LIMIT 100", user_id)
+    row = await cpo.fetch_one(
+        "SELECT (SELECT count(*) FROM autopool_nodes WHERE user_id = $1) AS spots, "
+        "(SELECT count(*) FROM autopool_nodes WHERE user_id = $1 AND children = 2) AS full_spots, "
+        "(SELECT coalesce(sum(amount), 0)::bigint FROM wallet_ledger WHERE user_id = $1 AND type = 'autopool_income') "
+        "AS autopool_earned, "
+        "(SELECT coalesce(sum(amount), 0)::bigint FROM wallet_ledger WHERE user_id = $1 AND type = 'gullak_direct') "
+        "AS direct_earned, "
+        "(SELECT count(*) FROM gullak_holds WHERE sponsor_id = $1 AND status = 'held') AS held_count, "
+        "(SELECT coalesce(sum(gross), 0)::bigint FROM gullak_holds WHERE sponsor_id = $1 AND status = 'held') AS held, "
+        "(SELECT next_position - 1 FROM autopool_counter WHERE id = 1) AS line_spots", user_id)
+    return {"spots": [{**dict(r), "level": spot_level(r["position"])} for r in spots], "spot_count": row["spots"],
+            "full_spots": row["full_spots"], "autopool_earned": rupees(row["autopool_earned"]),
+            "direct_earned": rupees(row["direct_earned"]), "held_count": row["held_count"],
+            "held_for_me": rupees(row["held"]), "line_spots": row["line_spots"]}
+
+
 @gullakApi.get("/gullak", response_model=R.Envelope[R.GullakView])
 async def my_gullak(user=Depends(tokenRequired())):
     s = await _settings()
     acc = await cpo.fetch_one("SELECT * FROM gullak_accounts WHERE user_id = $1", user["id"])
+    req = await cpo.fetch_one("SELECT id, status, utr, admin_remark, created_at, reviewed_at FROM payment_requests "
+                              "WHERE user_id = $1 AND purpose = 'gullak' ORDER BY id DESC LIMIT 1", user["id"])
     deps = await cpo.fetch_all("SELECT * FROM gullak_deposits WHERE user_id = $1 ORDER BY id DESC", user["id"]) if acc else []
     today = today_ist()
     active = [d for d in deps if d["status"] == "active"]
     return respond({"msg": "", "status": 200, "data": {
         "enabled": s["enabled"], "opened_at": acc["opened_at"] if acc else None,
+        "price": rupees(GULLAK_PRICE), "request": dict(req) if req else None, "autopool": await _autopool_for(user["id"]),
         "opening_charge": rupees(s["opening_charge"]), "deposit_charge_percent": s["deposit_charge_percent"],
         "interest_percent": s["interest_percent"], "min_months": s["min_months"],
         "balance": rupees(sum(d["amount"] for d in active)),
@@ -73,23 +102,9 @@ async def my_gullak(user=Depends(tokenRequired())):
         "deposits": [_deposit_out(d, today) for d in deps]}})
 
 
-@gullakApi.post("/gullak/open", response_model=R.Envelope[R.NoData], status_code=201)
-async def open_gullak(user=Depends(tokenRequired(activeOnly=True))):
-    await _must_be_on()
-    s = await _settings()
-    async with cpo.transaction() as conn:
-        if await cpo.fetch_val("SELECT 1 FROM gullak_accounts WHERE user_id = $1", user["id"], conn=conn):
-            fail(409, "Your Gullak is already open.")
-        await cpo.insertion("gullak_accounts", {"user_id": user["id"], "opening_charge": s["opening_charge"]},
-                            conn=conn, returning=None)
-        ref = f"gullak:open:{user['id']}"
-        await wallet_move(conn, user["id"], "income", -s["opening_charge"], "gullak_open", ref, {})
-        await company_add(conn, "gullak_charge", s["opening_charge"], ref, user["id"], {"kind": "opening"})
-    return respond({"msg": "Gullak opened.", "status": 201})
-
-
 @gullakApi.post("/gullak/deposits", response_model=R.Envelope[R.GullakDeposited], status_code=201)
-async def deposit(body: GullakDepositModel, user=Depends(tokenRequired(activeOnly=True))):
+async def deposit(body: GullakDepositModel, user=Depends(tokenRequired())):
+    """Active or inactive (4 Dec): only money already in the Income Wallet, i.e. the member's own earnings."""
     await _must_be_on()
     s = await _settings()
     taken = to_paise(body.amount)
@@ -98,7 +113,7 @@ async def deposit(body: GullakDepositModel, user=Depends(tokenRequired(activeOnl
     charge = percent_of(taken, s["deposit_charge_percent"])
     async with cpo.transaction() as conn:
         if not await cpo.fetch_val("SELECT 1 FROM gullak_accounts WHERE user_id = $1", user["id"], conn=conn):
-            fail(409, "Open your Gullak first.")
+            fail(409, "Buy your Gullak first (₹100).")
         did = await cpo.insertion("gullak_deposits", {
             "user_id": user["id"], "taken": taken, "charge": charge, "amount": taken - charge,
             "interest_percent": Decimal(str(s["interest_percent"])),
@@ -151,11 +166,17 @@ async def admin_gullak(admin=Depends(tokenRequired(["ADMIN"]))):
         "(SELECT count(*) FROM gullak_deposits WHERE status = 'active') AS active_deposits, "
         "(SELECT coalesce(sum(amount), 0)::bigint FROM gullak_deposits WHERE status = 'active') AS held, "
         "(SELECT coalesce(sum(interest), 0)::bigint FROM gullak_deposits WHERE status = 'withdrawn') AS interest_paid, "
-        "(SELECT coalesce(sum(amount), 0)::bigint FROM company_ledger WHERE type = 'gullak_charge') AS charges")
+        "(SELECT coalesce(sum(amount), 0)::bigint FROM company_ledger WHERE type = 'gullak_charge') AS charges, "
+        "(SELECT next_position - 1 FROM autopool_counter WHERE id = 1) AS line_spots, "
+        "(SELECT count(*) FROM autopool_nodes WHERE children = 2) AS full_spots, "
+        "(SELECT coalesce(sum(amount), 0)::bigint FROM company_ledger WHERE type = 'autopool_held') AS autopool_held, "
+        "(SELECT coalesce(sum(amount), 0)::bigint FROM company_ledger WHERE type = 'gullak_hold') AS sponsor_held")
     today = today_ist()
     owed = sum(interest_on(d, today)[0] for d in await cpo.fetch_all(
         "SELECT amount, interest_percent, interest_from, created_at FROM gullak_deposits WHERE status = 'active'"))
     return respond({"msg": "", "status": 200, "data": {
         "enabled": s["enabled"], "accounts": row["accounts"], "active_deposits": row["active_deposits"],
         "held": rupees(row["held"]), "interest_paid": rupees(row["interest_paid"]), "charges": rupees(row["charges"]),
-        "interest_if_all_withdrawn_today": rupees(owed)}})
+        "interest_if_all_withdrawn_today": rupees(owed), "line_spots": row["line_spots"],
+        "full_spots": row["full_spots"], "autopool_held": rupees(row["autopool_held"]),
+        "sponsor_share_held": rupees(row["sponsor_held"])}})

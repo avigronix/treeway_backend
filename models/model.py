@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, mo
 MOBILE_RE = re.compile(r"^[6-9]\d{9}$")
 IFSC_RE = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
 PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
+UPI_RE = re.compile(r"^[A-Za-z0-9.\-_]{2,64}@[A-Za-z][A-Za-z0-9]{1,30}$")   # name@bank (company and members)
 UTR_RE = re.compile(r"^[A-Za-z0-9]{6,30}$")   # a bank UTR the admin types (NEFT / RTGS can be longer)
 # A member's payment is a UPI payment to the company: its UTR (UPI Ref No) is always 12 digits (Vinay, 1 Nov).
 UPI_UTR_RE = re.compile(r"^[0-9]{12}$")   # not \d: that also takes other scripts' digits (४१२…)
@@ -155,6 +156,32 @@ class BankModel(Clean):
         return v
 
 
+class UpiModel(Clean):
+    """Text part of PUT /users/upi-detail (multipart: the QR picture comes as `qr`)."""
+    upi_id: str = Field("", max_length=100)
+    pan: Optional[str] = None   # only needed when no PAN is saved yet (the form shows it then)
+    qr_remove: Optional[str] = None
+    otp: str = Field(min_length=6, max_length=6)
+
+    @field_validator("upi_id")
+    @classmethod
+    def _upi(cls, v):
+        v = "".join(v.split()).lower()
+        if v and not UPI_RE.match(v):
+            raise ValueError("UPI ID looks wrong (example: name@okaxis).")
+        return v
+
+    @field_validator("pan")
+    @classmethod
+    def _pan(cls, v):
+        if not v:
+            return None
+        v = v.strip().upper()
+        if not PAN_RE.match(v):
+            raise ValueError("Enter a valid PAN like ABCDE1234F.")
+        return v
+
+
 class ProfileModel(Clean):
     full_name: Optional[str] = Field(None, min_length=2, max_length=80)
     email: Optional[EmailStr] = None
@@ -166,7 +193,7 @@ class ProfileModel(Clean):
 # ================================================================ money in
 class PaymentRequestModel(Clean):
     """Form fields of a UTR request (receipt comes as a file)."""
-    purpose: Literal["activation", "fund", "pins"]
+    purpose: Literal["activation", "fund", "pins", "gullak"]
     amount: Optional[str] = None        # only for 'fund' (₹)
     pin_qty: int = Field(0, ge=0, le=500)
     utr: str

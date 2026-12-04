@@ -201,7 +201,7 @@ async def private_file(folder: str, name: str, user=Depends(tokenRequired(allowD
     """Receipts, complaint evidence, chat and health files. Admin sees all; a member only their own; a doctor
     only the health files of requests assigned to them."""
     path = f"{folder}/{name}"
-    if folder not in ("receipts", "evidence", "chat", "health") or "/" in name or ".." in name:
+    if folder not in ("receipts", "evidence", "chat", "health", "payout_qr") or "/" in name or ".." in name:
         fail(404, "File not found.")
     if user["role"] == "DOCTOR":
         # Health files only, and only for requests assigned to this doctor.
@@ -216,7 +216,8 @@ async def private_file(folder: str, name: str, user=Depends(tokenRequired(allowD
             "OR EXISTS (SELECT 1 FROM complaint_messages m JOIN complaints c ON c.id = m.complaint_id "
             "           WHERE m.file_path = $1 AND c.user_id = $2) "
             "OR EXISTS (SELECT 1 FROM doctor_requests WHERE user_id = $2 AND files ? $1) "
-            "OR EXISTS (SELECT 1 FROM orders WHERE user_id = $2 AND courier_receipt = $1)", path, user["id"])
+            "OR EXISTS (SELECT 1 FROM orders WHERE user_id = $2 AND courier_receipt = $1) "
+            "OR EXISTS (SELECT 1 FROM users WHERE id = $2 AND upi_qr = $1)", path, user["id"])
         if not mine:
             fail(404, "File not found.")
     full = UPLOAD_ROOT / folder / name

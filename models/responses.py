@@ -109,6 +109,9 @@ class Me(PublicUser):
     bank_ifsc: Optional[str]
     bank_branch: Optional[str]
     bank_updated_at: Optional[datetime]
+    upi_id: Optional[str]
+    upi_qr: Optional[str] = Field(description="Private file: GET /api/v1/files/{upi_qr}")
+    upi_updated_at: Optional[datetime]
     referral_link: Optional[str] = Field(description="Only for active IDs")
 
 
@@ -236,7 +239,7 @@ class Created(Out):
 
 class MyPaymentRequest(Out):
     id: int
-    purpose: Literal["activation", "fund", "pins"]
+    purpose: Literal["activation", "fund", "pins", "gullak"]
     amount: float
     pin_qty: int
     utr: str
@@ -250,7 +253,7 @@ class MyPaymentRequest(Out):
 class AdminPaymentRequest(Out):
     id: int
     user_id: int
-    purpose: Literal["activation", "fund", "pins"]
+    purpose: Literal["activation", "fund", "pins", "gullak"]
     amount: float
     pin_qty: int
     utr: str
@@ -277,6 +280,7 @@ class MyWithdrawal(Out):
     utr: Optional[str]
     admin_remark: Optional[str]
     account: Optional[str] = Field(description="Masked account number")
+    upi_id: Optional[str]
     created_at: datetime
     reviewed_at: Optional[datetime]
 
@@ -285,7 +289,7 @@ class AdminWithdrawal(Out):
     id: int
     user_id: int
     amount: float
-    bank: Dict[str, Any] = Field(description="holder, account, ifsc, branch, pan at request time")
+    bank: Dict[str, Any] = Field(description="holder, account, ifsc, branch, pan, upi_id, upi_qr at request time")
     status: Literal["pending", "paid", "rejected"]
     utr: Optional[str]
     admin_remark: Optional[str]
@@ -650,7 +654,7 @@ class AdminQueue(Out):
     doctor_requests_overdue: int
     contact_messages_new: int
     oldest_withdrawal: Optional[datetime]
-    payment_requests_by_purpose: Dict[str, int] = Field(description="activation, fund, pins")
+    payment_requests_by_purpose: Dict[str, int] = Field(description="activation, fund, pins, gullak")
     video_days_missing: List[MissingVideoDay]
 
 
@@ -683,6 +687,7 @@ class AdminDashboard(Out):
 
 class PnlIn(Out):
     turnover: float
+    gullak: float = Field(description="₹100 per Gullak bought (4 Dec)")
 
 
 class PnlCosts(Out):
@@ -691,6 +696,7 @@ class PnlCosts(Out):
     product_cost: float
     royalty_pools: float
     gullak_interest: float
+    gullak_sponsor_and_autopool: float = Field(description="₹50 sponsor + ₹50 autopool per Gullak")
 
 
 class PnlCompanyIncome(Out):
@@ -704,6 +710,7 @@ class PnlCompanyIncome(Out):
     royalty_leftover: float
     s3_level_leftover: float
     gullak_charges: float
+    autopool_company_spots: float
 
 
 class PnlKeptOut(Out):
@@ -712,6 +719,8 @@ class PnlKeptOut(Out):
     s3_hold: float
     s3_level_pool: float
     gullak_held: float
+    autopool_held: float
+    gullak_hold: float
 
 
 class PnlShop(Out):
@@ -799,6 +808,9 @@ class AdminMemberUser(Out):
     bank_ifsc: Optional[str]
     bank_branch: Optional[str]
     bank_updated_at: Optional[datetime]
+    upi_id: Optional[str]
+    upi_qr: Optional[str] = Field(description="Private file: GET /api/v1/files/{upi_qr}")
+    upi_updated_at: Optional[datetime]
     token_version: int
     created_at: datetime
     s3_shares: int
@@ -1787,9 +1799,41 @@ class GullakDeposit(Out):
     interest_tds: Optional[float]
 
 
+class GullakRequest(Out):
+    id: int
+    status: Literal["pending", "approved", "rejected"]
+    utr: str
+    admin_remark: Optional[str]
+    created_at: datetime
+    reviewed_at: Optional[datetime]
+
+
+class AutopoolSpot(Out):
+    position: int = Field(description="Place in the company line: 1 is the company's; p has 2p and 2p+1 below")
+    level: int = Field(description="Row of the line: 1 for spot 1, 2 for spots 2-3, 3 for 4-7 ...")
+    kind: Literal["bought", "regen", "company"]
+    children: int = Field(description="0, 1 or 2 below; 2 = full (₹50 paid, a new spot made)")
+    full_at: Optional[datetime]
+    created_at: datetime
+
+
+class GullakAutopool(Out):
+    spots: List[AutopoolSpot] = Field(description="My first 100 spots, in line order")
+    spot_count: int
+    full_spots: int
+    autopool_earned: float = Field(description="Net (after the 10% cut) from full spots")
+    direct_earned: float = Field(description="Net from my directs' Gullaks (₹45 each)")
+    held_count: int = Field(description="Directs' Gullaks whose ₹50 waits for my activation")
+    held_for_me: float = Field(description="Gross held for me (paid with the 10% cut when I am activated)")
+    line_spots: int = Field(description="Spots in the whole line so far")
+
+
 class GullakView(Out):
-    enabled: bool = Field(description="False = 'Coming soon' (opening and deposits closed; withdrawals still work)")
-    opened_at: Optional[datetime]
+    enabled: bool = Field(description="False = closed (buying and deposits stop; withdrawals still work)")
+    opened_at: Optional[datetime] = Field(description="When the Gullak was bought (null = not yet)")
+    price: float
+    request: Optional[GullakRequest] = Field(description="My latest ₹100 Gullak payment request")
+    autopool: GullakAutopool
     opening_charge: float
     deposit_charge_percent: float
     interest_percent: float
@@ -1823,6 +1867,10 @@ class AdminGullak(Out):
     interest_paid: float
     charges: float
     interest_if_all_withdrawn_today: float
+    line_spots: int = Field(description="Autopool spots so far (spot 1 = company)")
+    full_spots: int
+    autopool_held: float = Field(description="₹50s waiting in the line (members' money)")
+    sponsor_share_held: float = Field(description="Sponsors' ₹50s held until those sponsors are activated")
 
 
 # ================================================================ cash book
@@ -1901,3 +1949,28 @@ class CashBookEntry(Out):
 
 class CashBookEntriesPage(Page[CashBookEntry]):
     pass
+
+
+class CashBookNotification(Out):
+    """A new entry in a book shared with me (Vinay, 4 Dec): the entry as it is now."""
+    id: int
+    created_at: datetime
+    read_at: Optional[datetime]
+    entry_id: int
+    type: Literal["in", "out"]
+    amount: float
+    entry_date: datetime
+    remark: Optional[str]
+    book_id: int
+    book_name: str
+    business_name: str
+    owner_mobile: str
+    owner_name: Optional[str] = Field(description="The owner's Treeway name, if the number has an account")
+
+
+class CashBookNotificationsPage(Page[CashBookNotification]):
+    pass
+
+
+class CashBookUnread(Out):
+    unread: int = Field(description="New notifications, counted up to 100")

@@ -141,7 +141,8 @@ def period_start(period: str) -> datetime:
 
 
 # Income credited to the Income Wallet after the 10% cut.
-INCOME_TYPES = ("level_income", "direct_bonus", "super3_income", "single_leg", "royalty", "s3_level")
+INCOME_TYPES = ("level_income", "direct_bonus", "super3_income", "single_leg", "royalty", "s3_level",
+                "gullak_direct", "autopool_income")   # Gullak (4 Dec): ₹50 from a direct's Gullak, ₹50 from a full spot
 RANK_NAMES = ("Distributor", "Silver", "Gold", "Platinum", "Emerald", "Diamond")   # rank 1..6
 # Wallet history filter groups (Wallet screen).
 HISTORY_GROUPS = {
@@ -151,7 +152,8 @@ HISTORY_GROUPS = {
     "withdrawal": ("withdrawal", "withdrawal_refund"),
     "product": ("activation_product", "yfi_daily"),
     "shop": ("shop_order", "shop_refund"),
-    "gullak": ("gullak_open", "gullak_deposit", "gullak_withdraw", "gullak_interest"),
+    "gullak": ("gullak_open", "gullak_deposit", "gullak_withdraw", "gullak_interest", "gullak_direct",
+               "autopool_income"),
 }
 
 
@@ -225,8 +227,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # Until the CA confirms: shop purchases paid from the Fund / Income wallets are shown in the P&L for
     # information only. True = count them as sales in the profit (Product Wallet spend never is).
     "shop_sales_in_profit": False,
-    # Gullak savings: built, OFF until the CA / lawyer approve (Vinay, 15 Oct).
-    "gullak": {"enabled": False, "opening_charge": 10000, "deposit_charge_percent": 3, "interest_percent": 12,
+    # Gullak (Vinay + bhaiya, 4 Dec): ON; ₹100 by UTR = ₹50 sponsor + ₹50 autopool (fixed: gullakEngine); no deposit
+    # charge; 12% a year after 6 months.
+    "gullak": {"enabled": True, "opening_charge": 10000, "deposit_charge_percent": 0, "interest_percent": 12,
                "min_months": 6, "min_deposit": 10000,
                "interest_tds_percent": 2},   # TDS on Gullak interest (CA to confirm the rate)
 

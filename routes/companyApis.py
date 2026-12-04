@@ -3,7 +3,7 @@ import re
 from adminApproval import cancel_pending
 from base import *
 from models import responses as R
-from models.model import IFSC_RE, SettingModel
+from models.model import IFSC_RE, UPI_RE, SettingModel
 
 cmpApi = APIRouter()
 
@@ -48,7 +48,6 @@ async def public_config():
 
 
 GSTIN_RE = re.compile(r"^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
-UPI_RE = re.compile(r"^[A-Za-z0-9.\-_]{2,64}@[A-Za-z][A-Za-z0-9]{1,30}$")
 ACCOUNT_RE = re.compile(r"^\d{9,18}$")
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[A-Za-z]{2,}$")
 # Members tap this link, so only real WhatsApp https links (never javascript: or another site).
@@ -184,6 +183,8 @@ def _check_rules(key: str, value: Any):
         fail(400, "Videos: at least 1 video a day and 1 day.")
     if key == "gullak" and not 1 <= value["min_months"] <= 60:
         fail(400, "Gullak: interest after 1 to 60 months.")
+    if key == "gullak" and value["opening_charge"] != 10000:
+        fail(400, "Gullak price is fixed in the plan: ₹100 (₹50 sponsor + ₹50 autopool).")
     if key == "ranks":
         needs = [value["need"][r] for r in RANK_NAMES]
         if any(n < 1 for n in needs) or needs[1:] != sorted(needs[1:]):

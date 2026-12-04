@@ -4,6 +4,8 @@ OTP_PURPOSE = {
     "reset": "reset your password",
     "withdraw": "confirm your withdrawal",
     "p2p": "confirm sending money",
+    "bank": "change your bank details",
+    "upi": "change your UPI for withdrawals",
     "signup": "create your Treeway ID",
     "admin_email": "confirm your new email (Treeway support is changing it for you)",
 }

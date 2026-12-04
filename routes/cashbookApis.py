@@ -6,6 +6,7 @@ entries. It is a notebook, NOT Treeway money: no wallet, no ledger, entries can 
 - A member is matched by mobile at query time: no account needed when added, no invite to accept.
 - No access to a book = 404. A view-only member trying to change something = 403.
 - Totals are summed in SQL (one query for a whole list).
+- Notifications (Vinay, 4 Dec): a new entry notifies every member of its book (in the same transaction).
 """
 
 from base import *
@@ -225,6 +226,9 @@ async def add_entry(bookId: int, body: CashBookEntryModel, user=Depends(tokenReq
         await _book(bookId, me, owner=True, conn=conn)
         eid = await cpo.insertion("cb_entries", {**data, "book_id": bookId, "created_by_mobile": me}, conn=conn)
         await cpo.execute("UPDATE cb_books SET updated_at = now() WHERE id = $1", bookId, conn=conn)
+        # Every member of the book hears about it (not the owner who wrote it).
+        await cpo.execute("INSERT INTO cb_notifications (mobile, entry_id) SELECT mobile, $1 FROM cb_book_members "
+                          "WHERE book_id = $2 AND mobile <> $3", eid, bookId, me, conn=conn)
     return respond({"msg": "Cash in added." if body.type == "in" else "Cash out added.", "status": 201,
                     "data": {"id": eid}})
 
@@ -275,3 +279,42 @@ async def remove_member(bookId: int, mobile: str, user=Depends(tokenRequired()))
     if status.endswith(" 0"):
         fail(404, "This number is not a member of this book.", "Not found")
     return respond({"msg": "Member removed.", "status": 200})
+
+
+# ---------------------------------------------------------------- notifications (Vinay, 4 Dec)
+# Only books I am still a member of: a removed member stops seeing them.
+_MINE = ("FROM cb_notifications n JOIN cb_entries e ON e.id = n.entry_id JOIN cb_books bk ON bk.id = e.book_id "
+         "WHERE n.mobile = $1 AND EXISTS (SELECT 1 FROM cb_book_members m WHERE m.book_id = bk.id AND m.mobile = $1)")
+
+
+@cashbookApi.get("/notifications", response_model=R.Envelope[R.CashBookNotificationsPage])
+async def notifications(cursor: Optional[str] = Query(None, max_length=200), page: int = 1, limit: int = 30,
+                        user=Depends(tokenRequired())):
+    """Newest first: the entry as it is now, its book, and who owns it."""
+    me = await _my_mobile(user)
+    data = await cpo.paginate(
+        "SELECT n.id AS _k, n.id, n.created_at, n.read_at, e.id AS entry_id, e.type, e.amount_paise, e.entry_date, "
+        "e.remark, bk.id AS book_id, bk.name AS book_name, z.name AS business_name, bk.owner_mobile, "
+        "(SELECT u.full_name FROM users u WHERE u.mobile = bk.owner_mobile AND u.status <> 'removed') AS owner_name "
+        + _MINE.replace("JOIN cb_books bk ON bk.id = e.book_id", "JOIN cb_books bk ON bk.id = e.book_id "
+                        "JOIN cb_businesses z ON z.id = bk.business_id"),
+        me, page=page, limit=limit, cursor=cursor)
+    for r in data["rows"]:
+        r["amount"] = rupees(r.pop("amount_paise"))
+    return respond({"msg": "", "status": 200, "data": data})
+
+
+@cashbookApi.get("/notifications/unread", response_model=R.Envelope[R.CashBookUnread])
+async def notifications_unread(user=Depends(tokenRequired())):
+    """For the bell: how many are new (counted up to 100; the bell shows 99+)."""
+    me = await _my_mobile(user)
+    n = await cpo.fetch_val(f"SELECT count(*) FROM (SELECT 1 {_MINE} AND n.read_at IS NULL LIMIT 100) x", me)
+    return respond({"msg": "", "status": 200, "data": {"unread": n}})
+
+
+@cashbookApi.post("/notifications/read", response_model=R.Envelope[R.NoData])
+async def notifications_read(user=Depends(tokenRequired())):
+    """Marks all of mine read (the Updates tab was opened)."""
+    me = await _my_mobile(user)
+    await cpo.execute("UPDATE cb_notifications SET read_at = now() WHERE mobile = $1 AND read_at IS NULL", me)
+    return respond({"msg": "", "status": 200})

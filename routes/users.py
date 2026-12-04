@@ -16,6 +16,7 @@ from models.model import (
     ProfileModel,
     RegisterModel,
     ResetPasswordModel,
+    UpiModel,
 )
 
 userApi = APIRouter()
@@ -280,6 +281,7 @@ async def me(user=Depends(tokenRequired(allowDoctor=True, beforeNewPassword=True
         "sponsor_code": row["sponsor_code"], "sponsor_name": row["sponsor_name"],
         "pan": row["pan"], "bank_holder": row["bank_holder"], "bank_account": mask_account(row["bank_account"]),
         "bank_ifsc": row["bank_ifsc"], "bank_branch": row["bank_branch"], "bank_updated_at": row["bank_updated_at"],
+        "upi_id": row["upi_id"], "upi_qr": row["upi_qr"], "upi_updated_at": row["upi_updated_at"],
         "referral_link": f"{os.environ.get('FRONTEND_URL', '')}/join/{row['user_code']}" if row["status"] == "active" else None,
     })
     return respond({"msg": "", "status": 200, "data": data})
@@ -325,6 +327,33 @@ async def bank_detail(body: BankModel, user=Depends(tokenRequired())):
     await check_otp("bank", user["id"], body.otp)
     await cpo.updating("users", {"id": user["id"]}, {**body.model_dump(exclude={"otp"}), "bank_updated_at": now_utc()})
     return respond({"msg": f"Bank details saved. Withdrawals open after {BANK_HOLD_HOURS} hours.", "status": 200})
+
+
+@userApi.post("/users/upi-detail/otp", response_model=R.Envelope[R.MaskedEmail])
+async def upi_detail_otp(user=Depends(tokenRequired())):
+    return await _send_change_otp("upi", user["id"])
+
+
+@userApi.put("/users/upi-detail", response_model=R.Envelope[R.NoData])
+async def upi_detail(request: Request, user=Depends(tokenRequired())):
+    """UPI ID and / or QR picture for withdrawals (Vinay, 4 Dec). Multipart: upi_id, pan (if none saved), otp, qr,
+    qr_remove=1. Needs an email OTP; unlike the bank, withdrawals do NOT pause. Both empty = UPI removed.
+    An old QR file is kept: a withdrawal asked before the change still shows the QR it was asked with."""
+    data, form = await read_form(request, UpiModel)
+    qr_file = form.get("qr")
+    if not data["pan"] and not await cpo.fetch_val("SELECT pan FROM users WHERE id = $1", user["id"]):
+        fail(400, "Enter your PAN (needed for tax).")
+    await check_otp("upi", user["id"], data["otp"])
+    qr = await save_upload(qr_file if hasattr(qr_file, "filename") else None, "payout_qr", required=False,
+                           images_only=True)
+    async with cpo.transaction() as conn:
+        current = await cpo.fetch_val("SELECT upi_qr FROM users WHERE id = $1 FOR UPDATE", user["id"], conn=conn)
+        new_qr = qr or (None if data["qr_remove"] == "1" else current)
+        await cpo.execute("UPDATE users SET upi_id = $2, upi_qr = $3, pan = coalesce($4, pan), upi_updated_at = now() "
+                          "WHERE id = $1",
+                          user["id"], data["upi_id"] or None, new_qr, data["pan"], conn=conn)
+    msg = "UPI details saved." if data["upi_id"] or new_qr else "UPI details removed."
+    return respond({"msg": msg, "status": 200})
 
 
 @userApi.get("/users/mobile-check/{mobile}", response_model=R.Envelope[R.MobileCheck])

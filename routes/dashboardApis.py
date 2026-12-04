@@ -10,7 +10,7 @@ from routes.videoApis import day_no, missing_video_days
 
 dashboardApi = APIRouter()
 
-KEPT_OUT = ("tds", "self_help", "s3_hold", "s3_level_pool", "gullak_held")
+KEPT_OUT = ("tds", "self_help", "s3_hold", "s3_level_pool", "gullak_held", "autopool_held", "gullak_hold")
 
 
 def _month_range(month: Optional[str]):
@@ -76,7 +76,7 @@ async def admin_dashboard(admin=Depends(tokenRequired(["ADMIN"]))):
         "(SELECT min(created_at) FROM withdrawals WHERE status = 'pending') AS oldest_withdrawal")
     by_purpose = {r["purpose"]: r["n"] for r in await cpo.fetch_all(
         "SELECT purpose, count(*) AS n FROM payment_requests WHERE status = 'pending' GROUP BY purpose")}
-    queue["payment_requests_by_purpose"] = {p: by_purpose.get(p, 0) for p in ("activation", "fund", "pins")}
+    queue["payment_requests_by_purpose"] = {p: by_purpose.get(p, 0) for p in ("activation", "fund", "pins", "gullak")}
     queue["withdrawals_amount"] = rupees(queue["withdrawals_amount"])
     queue["video_days_missing"] = await missing_video_days(2)   # today + tomorrow without any video
     totals, as_of = await cached("admin_dashboard_totals", 60, _dashboard_totals)
@@ -148,16 +148,20 @@ async def profit_and_loss(month: Optional[str] = None, admin=Depends(tokenRequir
     other_income = (c.get("service", 0) + lapses + c.get("s3_company", 0) + c.get("p2p_fee", 0)
                     + c.get("admin_debit", 0) + c.get("reversal", 0) + c.get("single_leg_company", 0))
     other_income += c.get("royalty_company", 0) + c.get("s3_level_company", 0) + c.get("gullak_charge", 0)
+    other_income += c.get("autopool_company", 0)
+    gullak_in = c.get("gullak_in", 0)            # ₹100 each; all of it goes on: ₹50 sponsor + ₹50 autopool
     shop_sales = shop["fund"] + shop["income"]            # Product Wallet spend is not counted as a sale
     if s["shop_sales_in_profit"]:
         other_income += shop_sales
-    profit = turnover - level_pool - s3_pool - product_cost - royalty_pools - c.get("gullak_interest", 0) + other_income
+    profit = (turnover + gullak_in - level_pool - s3_pool - product_cost - royalty_pools - c.get("gullak_interest", 0)
+              - gullak_in + other_income)
     return respond({"msg": "", "status": 200, "data": {
         "month": f"{start:%Y-%m}", "joins": joins,
-        "money_in": {"turnover": rupees(turnover)},
+        "money_in": {"turnover": rupees(turnover), "gullak": rupees(gullak_in)},
         "costs": {"level_income_pool": rupees(level_pool), "super3_share": rupees(s3_pool),
                   "product_cost": rupees(product_cost), "royalty_pools": rupees(royalty_pools),
-                  "gullak_interest": rupees(c.get("gullak_interest", 0))},
+                  "gullak_interest": rupees(c.get("gullak_interest", 0)),
+                  "gullak_sponsor_and_autopool": rupees(gullak_in)},
         "company_income": {"service_charge": rupees(c.get("service", 0)), "unpaid_levels_and_lapses": rupees(lapses),
                            "company_spots_super3": rupees(c.get("s3_company", 0)), "p2p_fee": rupees(c.get("p2p_fee", 0)),
                            "admin_debits": rupees(c.get("admin_debit", 0)),
@@ -165,7 +169,8 @@ async def profit_and_loss(month: Optional[str] = None, admin=Depends(tokenRequir
                            "single_leg_leftover": rupees(c.get("single_leg_company", 0)),
                            "royalty_leftover": rupees(c.get("royalty_company", 0)),
                            "s3_level_leftover": rupees(c.get("s3_level_company", 0)),
-                           "gullak_charges": rupees(c.get("gullak_charge", 0))},
+                           "gullak_charges": rupees(c.get("gullak_charge", 0)),
+                           "autopool_company_spots": rupees(c.get("autopool_company", 0))},
         "kept_out": {k: rupees(c.get(k, 0)) for k in KEPT_OUT},
         "profit": rupees(profit),
         # For information (not in the profit above): what the shop sold and which wallets paid for it.

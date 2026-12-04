@@ -215,6 +215,10 @@ async def activate_user(conn, user_id: int, method: str, source_ref: str, by_use
     # 4. The sponsor's active directs count at once: Distributor / Super 3 Level show now (Vinay 1 Nov).
     if user["sponsor_id"]:
         await count_directs_now(conn, [user["sponsor_id"]], s)
+
+    # 5. Gullak (4 Dec): the ₹50s held while this member was inactive are paid now.
+    from gullakEngine import release_gullak_holds   # here: gullakEngine imports this module
+    await release_gullak_holds(conn, user_id, s)
     return {"user_id": user_id, "user_code": user["user_code"]}
 
 
