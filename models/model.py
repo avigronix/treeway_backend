@@ -357,6 +357,10 @@ class DayVideosModel(BaseModel):
         return v.replace(second=0, microsecond=0, tzinfo=None) if v else v
 
 
+class GullakBuyModel(Clean):
+    wallet: Literal["income", "fund"]
+
+
 class GullakDepositModel(Clean):
     amount: float = Field(gt=0, le=10_000_000)
 

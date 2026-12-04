@@ -16,10 +16,10 @@ Money held in Gullaks is members' money: company_ledger 'gullak_held' (kept out 
 from datetime import date
 
 from base import *
-from gullakEngine import PRICE as GULLAK_PRICE
+from gullakEngine import COMPANY_SHARE, DIRECT_SHARE, GULLAK_CUT, POOL_SHARE, PRICE as GULLAK_PRICE, buy_gullak
 from mlmEngine import company_add, wallet_move
 from models import responses as R
-from models.model import GullakDepositModel
+from models.model import GullakBuyModel, GullakDepositModel
 
 gullakApi = APIRouter()
 
@@ -95,11 +95,32 @@ async def my_gullak(user=Depends(tokenRequired())):
     return respond({"msg": "", "status": 200, "data": {
         "enabled": s["enabled"], "opened_at": acc["opened_at"] if acc else None,
         "price": rupees(GULLAK_PRICE), "request": dict(req) if req else None, "autopool": await _autopool_for(user["id"]),
+        "split": {"sponsor": rupees(DIRECT_SHARE), "autopool": rupees(POOL_SHARE), "company": rupees(COMPANY_SHARE),
+                  "cut_percent": GULLAK_CUT},
         "opening_charge": rupees(s["opening_charge"]), "deposit_charge_percent": s["deposit_charge_percent"],
         "interest_percent": s["interest_percent"], "min_months": s["min_months"],
         "balance": rupees(sum(d["amount"] for d in active)),
         "interest_if_all_withdrawn_today": rupees(sum(interest_on(d, today)[0] for d in active)),
         "deposits": [_deposit_out(d, today) for d in deps]}})
+
+
+@gullakApi.post("/gullak/buy", response_model=R.Envelope[R.NoData], status_code=201)
+async def buy_from_wallet(body: GullakBuyModel, user=Depends(tokenRequired())):
+    """₹100 from my Income or Fund Wallet (bhaiya, 4 Dec): the Gullak opens at once, no admin step. Active or
+    inactive. A UPI request still waiting must be finished first (it would be one Gullak too many)."""
+    if not (await _settings())["enabled"]:
+        fail(403, "Gullak is closed right now.", "Coming soon")
+    if await cpo.fetch_val("SELECT 1 FROM payment_requests WHERE user_id = $1 AND purpose = 'gullak' "
+                           "AND status = 'pending'", user["id"]):
+        fail(409, "Your ₹100 UPI payment for the Gullak is being checked. Please wait for it.")
+    async with cpo.transaction() as conn:
+        if await cpo.fetch_val("SELECT 1 FROM gullak_accounts WHERE user_id = $1", user["id"], conn=conn):
+            fail(409, "You already have a Gullak.")
+        # Not enough money -> the wallet CHECK fails -> 400 (main.py); nothing else happened.
+        await wallet_move(conn, user["id"], body.wallet, -GULLAK_PRICE, "gullak_buy", f"gullak:buy:{user['id']}",
+                          {"wallet": body.wallet})
+        await buy_gullak(conn, user["id"], None)
+    return respond({"msg": "Your Gullak is open.", "status": 201})
 
 
 @gullakApi.post("/gullak/deposits", response_model=R.Envelope[R.GullakDeposited], status_code=201)

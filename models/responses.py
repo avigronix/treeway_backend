@@ -696,7 +696,7 @@ class PnlCosts(Out):
     product_cost: float
     royalty_pools: float
     gullak_interest: float
-    gullak_sponsor_and_autopool: float = Field(description="₹50 sponsor + ₹50 autopool per Gullak")
+    gullak_sponsor_and_autopool: float = Field(description="₹40 sponsor + ₹50 autopool per Gullak (₹10 stays)")
 
 
 class PnlCompanyIncome(Out):
@@ -1828,12 +1828,27 @@ class GullakAutopool(Out):
     line_spots: int = Field(description="Spots in the whole line so far")
 
 
+class GullakCut(Out):
+    tds: int
+    service: int
+    single_leg: int
+
+
+class GullakSplit(Out):
+    """Where the ₹100 goes (bhaiya, 4 Dec) and the cut on Gullak income (2 + 4 + 5 = 11%)."""
+    sponsor: float
+    autopool: float
+    company: float
+    cut_percent: GullakCut
+
+
 class GullakView(Out):
     enabled: bool = Field(description="False = closed (buying and deposits stop; withdrawals still work)")
     opened_at: Optional[datetime] = Field(description="When the Gullak was bought (null = not yet)")
     price: float
     request: Optional[GullakRequest] = Field(description="My latest ₹100 Gullak payment request")
     autopool: GullakAutopool
+    split: GullakSplit
     opening_charge: float
     deposit_charge_percent: float
     interest_percent: float

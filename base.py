@@ -152,7 +152,7 @@ HISTORY_GROUPS = {
     "withdrawal": ("withdrawal", "withdrawal_refund"),
     "product": ("activation_product", "yfi_daily"),
     "shop": ("shop_order", "shop_refund"),
-    "gullak": ("gullak_open", "gullak_deposit", "gullak_withdraw", "gullak_interest", "gullak_direct",
+    "gullak": ("gullak_open", "gullak_buy", "gullak_deposit", "gullak_withdraw", "gullak_interest", "gullak_direct",
                "autopool_income"),
 }
 

@@ -10,7 +10,7 @@ The server is shared with other pm2 apps, so Treeway gets its own Linux user, it
 | 3 | `redis/redis-treeway.conf` + `.service` | Treeway's own Redis on 127.0.0.1:6380 with a password |
 | 4 | `env.production.example` | Copy to `/home/treeway/app/config/.env` and fill in |
 | 5 | `pm2/ecosystem.config.js` | gunicorn (4 workers) + exactly one scheduler, memory limits, restarts |
-| 6 | `nginx/treeway-api.conf` (apitreeway.avigronix.com) + `nginx/treeway-web.conf` (treeway.avigronix.com) + `treeway-headers.conf` + `treeway-proxy.conf` in `/etc/nginx/treeway/` | The app domain serves `web/dist` and passes `/api/` + `/uploads/` to gunicorn (no CORS); HTTPS (certbot), real visitor IP, CSP + security headers, gzip, 6 MB uploads |
+| 6 | `nginx/treeway-api.conf` (api.treeway.co.in) + `nginx/treeway-web.conf` (treeway.co.in) + `treeway-headers.conf` + `treeway-proxy.conf` in `/etc/nginx/treeway/` | The app domain serves `web/dist` and passes `/api/` + `/uploads/` to gunicorn (no CORS); HTTPS (certbot), real visitor IP, CSP + security headers, gzip, 6 MB uploads |
 | 6b | the app (treeway_frontend) | `git clone <frontend repo> ~/web`: the built app is already in `~/web/dist` (made by release.sh). nginx serves it |
 | 7 | `backup/backup.sh` + cron | Daily encrypted Postgres + uploads backup to R2 / Backblaze, 30 days kept |
 | 8 | `backup/restore_drill.sh` + cron | Weekly: restore the latest backup into a scratch DB and check it |

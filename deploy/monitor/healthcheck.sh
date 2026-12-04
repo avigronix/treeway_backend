@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Every 5 minutes (cron, user treeway):  */5 * * * *  /home/treeway/app/deploy/monitor/healthcheck.sh
 # Emails ALERT_EMAIL when something is wrong (once an hour per problem, so it does not spam) and when it is fixed.
-# Outside check: an UptimeRobot / Better Stack monitor on https://apitreeway.avigronix.com/api/v1/health every 1 min,
+# Outside check: an UptimeRobot / Better Stack monitor on https://api.treeway.co.in/api/v1/health every 1 min,
 # alerting by email + SMS (that one also notices if this whole server is down).
 set -uo pipefail
 

@@ -2,7 +2,7 @@
 
 | What | How | Alert |
 |---|---|---|
-| Site up (from outside) | UptimeRobot / Better Stack: `GET https://apitreeway.avigronix.com/api/v1/health` every 1 min | email + SMS |
+| Site up (from outside) | UptimeRobot / Better Stack: `GET https://api.treeway.co.in/api/v1/health` every 1 min | email + SMS |
 | API, pm2, disk, RAM, backup age | `healthcheck.sh` every 5 min (cron) | email, once an hour per problem, and "OK" when fixed |
 | Night job failed or missed | `scheduler_runner.py` listener (single leg, ranks, payouts, cleanups) | email at once |
 | Backup failed | `backup/backup.sh` | email at once |

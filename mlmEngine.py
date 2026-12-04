@@ -70,8 +70,9 @@ async def can_earn(conn, user_id: Optional[int]) -> bool:
 
 async def credit_income(conn, user_id: Optional[int], gross: int, type_: str, ref: str,
                         meta: Optional[Dict] = None, other_cut: int = 0, eligible: Optional[bool] = None,
-                        s: Optional[Dict] = None) -> int:
+                        s: Optional[Dict] = None, cut: Optional[Dict[str, int]] = None) -> int:
     """Pays income after the 10% cut (2% TDS, 3% service, 5% Single Leg) and any other cut.
+    `cut` replaces the setting's percentages for this income (Gullak: 2 / 4 / 5, Vinay 4 Dec).
     If the person cannot earn (missing / blocked / company), the full amount goes to the company.
     Pass `s` (settings) so one activation never mixes old and new plan numbers."""
     if gross <= 0:
@@ -83,7 +84,7 @@ async def credit_income(conn, user_id: Optional[int], gross: int, type_: str, re
         return 0
 
     s = s or await get_settings(conn)
-    pct = s["cut_percent"]
+    pct = cut or s["cut_percent"]
     tds = percent_of(gross, pct["tds"])
     service = percent_of(gross, pct["service"])
     single_leg = percent_of(gross, pct["single_leg"])

@@ -14,22 +14,22 @@ Tick each line on the server, in order. `deploy/preflight.py` checks most of the
   - [ ] `ALERT_EMAIL`, `FRONTEND_URL` (the real domain: join + reset links), `CORS_ORIGINS` (https only), `TRUST_PROXY=1`
 - [ ] `venv/bin/pip install -r requirements.txt` and `venv/bin/python seed.py` (migrations + first admin + settings)
 - [ ] pm2: `pm2 start deploy/pm2/ecosystem.config.js && pm2 save && pm2 startup`; pm2-logrotate set
-- [ ] DNS: A records `treeway.avigronix.com` and `apitreeway.avigronix.com` → server IP
+- [ ] DNS: A records `treeway.co.in` and `api.treeway.co.in` → server IP
 - [ ] nginx: copy `nginx/treeway-headers.conf` + `nginx/treeway-proxy.conf` to `/etc/nginx/treeway/`, enable
-      `treeway-api.conf` and `treeway-web.conf`, certificates with `sudo certbot --nginx -d treeway.avigronix.com -d apitreeway.avigronix.com`
+      `treeway-api.conf` and `treeway-web.conf`, certificates with `sudo certbot --nginx -d treeway.co.in -d api.treeway.co.in`
       (behind Cloudflare instead: origin certificate + `scripts/update_cloudflare_ips.sh`, SSL "Full (strict)")
 - [ ] Cloudflare rate-limiting rule: `/api/v1/users/login*`, more than 30 requests / minute / IP -> block 10 min
 - [ ] Cloudflare Cache Rule "Bypass cache" for `/sw.js`, `/workbox-*.js`, `/index.html`, `/manifest.webmanifest`
       (an old cached `sw.js` keeps members on an old app; seen 31 Oct). Check:
-      `curl -sI https://treeway.avigronix.com/sw.js` shows `cache-control: no-cache` and no `cf-cache-status: HIT`.
+      `curl -sI https://treeway.co.in/sw.js` shows `cache-control: no-cache` and no `cf-cache-status: HIT`.
       After every frontend deploy: Cloudflare → Caching → "Purge Everything".
 - [ ] Backup: `backup.env`, `rclone config`, age key pair (public key on the server, private key with Vinay +
       one more safe copy); run `backup/backup.sh` once by hand
 - [ ] Restore drill: run `backup/restore_drill.sh` once by hand; it must say "restore drill ok"
 - [ ] Cron: healthcheck, backup, restore drill, Cloudflare IPs (see `monitor/README.md`)
 - [ ] App (frontend): `cd ~/web && git pull --ff-only` (dist/ comes ready-built) → nginx serves `~/web/dist` (see README step 6b)
-- [ ] Open `https://treeway.avigronix.com` on a phone: login screen loads; `https://treeway.avigronix.com/api/v1/health` and `https://apitreeway.avigronix.com/api/v1/health` say ok
-- [ ] Outside uptime monitor on `https://apitreeway.avigronix.com/api/v1/health` with SMS
+- [ ] Open `https://treeway.co.in` on a phone: login screen loads; `https://treeway.co.in/api/v1/health` and `https://api.treeway.co.in/api/v1/health` say ok
+- [ ] Outside uptime monitor on `https://api.treeway.co.in/api/v1/health` with SMS
 
 ## First login and company setup
 - [ ] Admin login with the password; the OTP arrives at `ADMIN_EMAIL` (this tests SMTP for real)
