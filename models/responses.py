@@ -1821,10 +1821,10 @@ class GullakAutopool(Out):
     spots: List[AutopoolSpot] = Field(description="My first 100 spots, in line order")
     spot_count: int
     full_spots: int
-    autopool_earned: float = Field(description="Net (after the 10% cut) from full spots")
-    direct_earned: float = Field(description="Net from my directs' Gullaks (₹45 each)")
+    autopool_earned: float = Field(description="Net (after the 11% Gullak cut) from full spots")
+    direct_earned: float = Field(description="Net from my directs' Gullaks (₹35.60 each)")
     held_count: int = Field(description="Directs' Gullaks whose ₹50 waits for my activation")
-    held_for_me: float = Field(description="Gross held for me (paid with the 10% cut when I am activated)")
+    held_for_me: float = Field(description="Gross held for me (paid with the 11% Gullak cut when I am activated)")
     line_spots: int = Field(description="Spots in the whole line so far")
 
 

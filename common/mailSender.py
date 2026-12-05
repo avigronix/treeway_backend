@@ -8,7 +8,7 @@ from email.utils import formataddr, formatdate, make_msgid
 
 from fastapi import HTTPException
 
-from common.mailFormat import notice_mail, otp_mail
+from common.mailFormat import notice_mail, otp_mail, otp_subject
 
 logger = logging.getLogger("treeway.mail")
 
@@ -57,6 +57,10 @@ def _send(to: str, subject: str, text: str, html: str):
     # Date + Message-ID + a plain-text part: mails without them are more likely to land in spam.
     msg["Date"] = formatdate(localtime=False)
     msg["Message-ID"] = make_msgid(domain=sender.partition("@")[2] or None)
+    # An automatic, transactional mail (RFC 3834): not marketing, and no out-of-office replies come back.
+    msg["Auto-Submitted"] = "auto-generated"
+    if os.environ.get("MAIL_REPLY_TO"):
+        msg["Reply-To"] = os.environ["MAIL_REPLY_TO"]
     msg.set_content(text)
     msg.add_alternative(html, subtype="html")
     port = int(os.environ.get("SMTP_PORT", 587))
@@ -94,7 +98,7 @@ async def send_otp_mail(to: str, name: str, code: str, purpose: str):
         return
     text, html = otp_mail(name, code, purpose)
     try:
-        await send_mail(to, "Your Treeway OTP", text, html)
+        await send_mail(to, otp_subject(code), text, html)
     except Exception as e:  # noqa: BLE001
         logger.error("OTP mail to %s failed: %s", to, _safe(e))
         raise HTTPException(503, {"error": "Mail", "msg": MAIL_FAIL_MSG})

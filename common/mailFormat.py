@@ -10,6 +10,10 @@ OTP_PURPOSE = {
     "admin_email": "confirm your new email (Treeway support is changing it for you)",
 }
 
+# Why the person got this mail: transactional mails that say so are trusted more by spam filters.
+WHY_LINE = ("You get this mail because an OTP was asked for your Treeway ID. "
+            "If it was not you, ignore this mail; your account stays safe.")
+
 _BOX = ('<div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;padding:24px;'
         'border:1px solid #e5e7eb;border-radius:12px">')
 
@@ -19,7 +23,8 @@ def otp_mail(name: str, code: str, purpose: str) -> tuple[str, str]:
     action = OTP_PURPOSE.get(purpose, "continue")
     who = name or "Member"
     text = (f"Hello {who},\n\nYour OTP to {action} is: {code}\n\n"
-            "This OTP works for 5 minutes. Do not share it with anyone, not even our team.\n\nTreeway")
+            "This OTP works for 5 minutes. Do not share it with anyone, not even our team.\n\n"
+            f"{WHY_LINE}\n\nTreeway")
     html = f"""
     {_BOX}
       <h2 style="color:#1E5E2A;margin:0 0 12px">Treeway</h2>
@@ -27,9 +32,16 @@ def otp_mail(name: str, code: str, purpose: str) -> tuple[str, str]:
       <p>Your OTP to {action} is:</p>
       <p style="font-size:28px;font-weight:bold;letter-spacing:6px;color:#14361B">{code}</p>
       <p>This OTP works for 5 minutes. Do not share it with anyone, not even our team.</p>
+      <p style="font-size:12px;color:#6b7280">{WHY_LINE}</p>
     </div>
     """
     return text, html
+
+
+def otp_subject(code: str) -> str:
+    """"123456 is your Treeway OTP": the code first (as banks and big apps do), and a different subject every time,
+    so many OTP mails never look like one bulk mail (Vinay, 5 Dec: OTPs went to spam)."""
+    return f"{code} is your Treeway OTP"
 
 
 def notice_mail(name: str, lines: list[str], link: str = "") -> tuple[str, str]:
