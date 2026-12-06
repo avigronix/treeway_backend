@@ -304,6 +304,14 @@ async def update_profile(body: ProfileModel, user=Depends(tokenRequired(allowDoc
     data = {k: v for k, v in body.model_dump(exclude={"otp"}).items() if v is not None}
     if not data:
         fail(400, "Nothing to update.")
+    # bhaiya, 6 Dec: a member's name is changed only by the admin (Admin -> member -> Edit name).
+    if "full_name" in data and user["role"] == "USER":
+        current = await cpo.fetch_val("SELECT full_name FROM users WHERE id = $1", user["id"])
+        if " ".join(data["full_name"].split()) != current:
+            fail(403, "Your name can be changed only by Treeway support. Please contact them.", "Forbidden")
+        data.pop("full_name")
+        if not data:
+            fail(400, "Nothing to update.")
     if "email" in data:
         data["email"] = data["email"].lower()
         current = await cpo.fetch_val("SELECT email FROM users WHERE id = $1", user["id"])
