@@ -407,6 +407,19 @@ class AdminSetPasswordModel(AdminRemarkModel):
     _pw = field_validator("new_password")(_password)
 
 
+class AdminNameModel(AdminRemarkModel):
+    """bhaiya, 6 Dec: the admin can correct a member's name (the member can still change it in Profile)."""
+    full_name: str = Field(min_length=2, max_length=80)
+
+    @field_validator("full_name")
+    @classmethod
+    def _name(cls, v):
+        v = " ".join(v.split())
+        if len(v) < 2:
+            raise ValueError("Enter the full name.")
+        return v
+
+
 class AdminMobileModel(AdminRemarkModel):
     mobile: str
 

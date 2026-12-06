@@ -1,7 +1,7 @@
 from base import *
 from models import responses as R
 from common.mailSender import send_mail_or_fail, send_notice_mail
-from models.model import (AdminEmailModel, AdminEmailOtpModel, AdminMobileModel, AdminRemarkModel, AdminSetPasswordModel,
+from models.model import (AdminEmailModel, AdminEmailOtpModel, AdminMobileModel, AdminNameModel, AdminRemarkModel, AdminSetPasswordModel,
                           MemberStatusModel)
 from rankStats import count_directs_now
 from routes.matrix import super3_status_data
@@ -393,6 +393,25 @@ async def _member_row(conn, code: str) -> Dict:
 
 def _when() -> str:
     return f"{datetime.now(IST):%d %b %Y, %I:%M %p} IST"
+
+
+@dashboardApi.post("/admin/members/{userCode}/name", response_model=R.Envelope[R.NoData])
+async def admin_member_name(userCode: str, body: AdminNameModel, admin=Depends(tokenRequired(["ADMIN"]))):
+    """Corrects the member's name (bhaiya, 6 Dec). Audited (old, new, reason); the member is told by mail and stays
+    logged in. Money, team and IDs do not change."""
+    async with cpo.transaction() as conn:
+        u = await _member_row(conn, userCode)
+        if u["full_name"] == body.full_name:
+            fail(400, "This is already the member's name.")
+        await cpo.execute("UPDATE users SET full_name = $2 WHERE id = $1", u["id"], body.full_name, conn=conn)
+        await audit(conn, admin["id"], "member_name_change", u["user_code"],
+                    {"from": u["full_name"], "to": body.full_name, "remark": body.remark})
+    await forget_auth_user(u["id"])
+    await send_notice_mail(u["email"], body.full_name, "Your name on Treeway was changed", [
+        f"Treeway support changed the name on your ID {u['user_code']} from \"{u['full_name']}\" to "
+        f"\"{body.full_name}\" on {_when()}.",
+        "If this is not right, please contact Treeway support."])
+    return respond({"msg": "Name changed.", "status": 200})
 
 
 @dashboardApi.post("/admin/members/{userCode}/mobile", response_model=R.Envelope[R.NoData])

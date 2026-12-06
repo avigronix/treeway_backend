@@ -81,7 +81,8 @@ async def super3_status_data(uid: int, with_eta: bool = True) -> Dict:
 @matrixApi.get("/super3/tree", response_model=R.Envelope[R.Super3Tree])
 async def super3_tree(board: int = Query(..., ge=1, le=8), position: int = Query(..., ge=1),
                       user=Depends(tokenRequired())):
-    """A spot with 2 rows below it. Members can open only trees under their own spots."""
+    """A spot with 2 rows below it. Members can open only trees under their own spots.
+    `above` (the spot over it, with a name) is for admins only (bhaiya, 6 Dec): a member never sees who is above."""
     if user["role"] != "ADMIN":
         allowed = await cpo.fetch_val(
             "WITH RECURSIVE up AS (SELECT $2::bigint AS pos UNION ALL SELECT (pos + 1) / 3 FROM up WHERE pos > 1) "
@@ -92,7 +93,7 @@ async def super3_tree(board: int = Query(..., ge=1, le=8), position: int = Query
 
     row1 = child_positions(position)
     row2 = [c for p in row1 for c in child_positions(p)]
-    parent = parent_position(position) if position > 1 else None
+    parent = parent_position(position) if position > 1 and user["role"] == "ADMIN" else None
     rows = await cpo.fetch_all(
         "SELECT n.position, n.children, n.status, n.created_at, u.user_code, split_part(u.full_name, ' ', 1) AS name, "
         "split_part(s.full_name, ' ', 1) AS sponsor_name "
