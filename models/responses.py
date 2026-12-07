@@ -444,6 +444,8 @@ class Super3Status(Out):
     in_super3: bool
     s3_shares: int = Field(description="0 = nothing yet, 1 = ₹300 on hold, 2 = on Board 1")
     on_hold: float
+    board8_held: float = Field(description="Board 8 income (before cuts) held until the member has 8 active directs")
+    board8_directs_needed: int
     journeys: List[Journey]
     boards: List[BoardInfo]
     journey_total: float
@@ -717,6 +719,7 @@ class PnlKeptOut(Out):
     tds: float
     self_help: float
     s3_hold: float
+    s3_board_hold: float        # Board 8 income held until 8 active directs (bhaiya 7 Dec)
     s3_level_pool: float
     gullak_held: float
     autopool_held: float
@@ -1062,8 +1065,10 @@ class TodayVideo(Out):
 class VideosToday(Out):
     date: date
     day_no: Optional[int] = Field(description="Activation date is Day 1")
-    days_total: int
+    days_total: int = Field(description="Active ID: video days from activation (120). Inactive ID: free days "
+                                        "from sign-up (30)")
     eligible: bool
+    free_over: bool = Field(description="An inactive ID whose free days are over: activate to watch again")
     ready: bool = Field(description="False = no videos today, or today's start time is still ahead: no lock, "
                                     "no ₹20 yet")
     starts_at: Optional[datetime] = Field(description="Today's videos go live at this time (only while it is ahead)")
@@ -1147,6 +1152,17 @@ class RankStep(Out):
     need: int
     counts: Literal["active directs", "active team"]
     status: Literal["done", "next", "locked"]
+    reward: Optional[str] = Field(description="Rank reward given by the company (Silver Press ... Diamond Car)")
+    new_joins_needed: int = Field(description="Royalty: new active joinings needed a month at this rank (1%); 0 = none")
+
+
+class RoyaltyRule(Out):
+    """bhaiya 7 Dec: last 2 ranks' pools, Distributor pool 6 months, Silver+ 1% new joinings a month."""
+    pools: List[str] = Field(description="Rank pools the member is in now, e.g. ['Distributor', 'Silver']")
+    new_joins_this_month: int = Field(description="New active IDs in the full team this month (as of the night count)")
+    new_joins_needed: int = Field(description="For the member's own rank (Silver+); 0 = no target")
+    target_from: Optional[date] = Field(description="First month the target applies (the month after the rank)")
+    distributor_until: Optional[date] = Field(description="Last month of the Distributor pool (6 months)")
 
 
 class BiggestLine(Out):
@@ -1198,6 +1214,7 @@ class MyRank(Out):
     s3_level: S3LevelProgress
     directs: DirectsNow
     next_count_at: datetime = Field(description="The next night count (IST 12:20 AM)")
+    royalty: RoyaltyRule
 
 
 
@@ -1208,6 +1225,8 @@ class RankPool(Out):
     members: int
     each: float
     to_company: float
+    skipped: int = Field(0, description="In this pool by rank but not paid: Distributor after 6 months, or the 1% "
+                                        "new joinings not met")
 
 
 class RoyaltyPlan(Out):

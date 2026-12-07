@@ -71,10 +71,12 @@ async def watch_videos(body: DevCodeModel):
 
 @devApi.post("/dev/skip-bank-hold", response_model=R.Envelope[R.BankHoldSkipped])
 async def skip_bank_hold(body: DevEmailModel):
-    """Moves the last bank change 25 hours back, so the 24 h withdrawal hold is over (FE #6: withdraw E2E, dev seed).
-    Only IDs that already saved a bank account; nothing else changes."""
+    """Moves the last bank / UPI change 25 hours back, so the 24 h withdrawal hold is over (FE #6: withdraw E2E, dev
+    seed; UPI too since bhaiya 7 Dec). Only IDs that already saved one; nothing else changes."""
     n = await cpo.fetch_val(
-        "WITH u AS (UPDATE users SET bank_updated_at = now() - interval '25 hours' "
-        "WHERE email = $1 AND bank_updated_at IS NOT NULL RETURNING id) SELECT count(*) FROM u",
+        "WITH u AS (UPDATE users SET bank_updated_at = bank_updated_at - interval '25 hours', "
+        "upi_updated_at = upi_updated_at - interval '25 hours' "
+        "WHERE email = $1 AND (bank_updated_at IS NOT NULL OR upi_updated_at IS NOT NULL) RETURNING id) "
+        "SELECT count(*) FROM u",
         body.email.strip().lower())
     return respond({"msg": "ok", "status": 200, "data": {"updated": n}})

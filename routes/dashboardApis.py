@@ -4,13 +4,14 @@ from common.mailSender import send_mail_or_fail, send_notice_mail
 from models.model import (AdminEmailModel, AdminEmailOtpModel, AdminMobileModel, AdminNameModel, AdminRemarkModel, AdminSetPasswordModel,
                           MemberStatusModel)
 from rankStats import count_directs_now
+from mlmEngine import release_super3_holds
 from routes.matrix import super3_status_data
 from routes.users import team_page
 from routes.videoApis import day_no, missing_video_days
 
 dashboardApi = APIRouter()
 
-KEPT_OUT = ("tds", "self_help", "s3_hold", "s3_level_pool", "gullak_held", "autopool_held", "gullak_hold")
+KEPT_OUT = ("tds", "self_help", "s3_hold", "s3_board_hold", "s3_level_pool", "gullak_held", "autopool_held", "gullak_hold")
 
 
 def _month_range(month: Optional[str]):
@@ -368,6 +369,9 @@ async def admin_member_status(userCode: str, body: MemberStatusModel, admin=Depe
         if new == "active" and u["sponsor_id"]:
             # Active again: counts for the sponsor at once, like an activation.
             await count_directs_now(conn, [u["sponsor_id"]], await get_settings(conn))
+        if new == "active":
+            # A held Board 8 income (bhaiya 7 Dec): theirs if they have 8 active directs, or the sponsor's 8th.
+            await release_super3_holds(conn, [u["id"], u["sponsor_id"]])
         await audit(conn, admin["id"], f"member_{body.action}", userCode, {"remark": body.remark})
     await forget_auth_user(u["id"])
     return respond({"msg": f"Member {body.action}ed.", "status": 200})

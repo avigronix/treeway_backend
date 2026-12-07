@@ -140,10 +140,12 @@ def period_start(period: str) -> datetime:
     return datetime.combine(d, datetime.min.time(), IST)
 
 
-# Income credited to the Income Wallet after the 10% cut.
+# Income credited to the Income Wallet after the 11% cut.
 INCOME_TYPES = ("level_income", "direct_bonus", "super3_income", "single_leg", "royalty", "s3_level",
                 "gullak_direct", "autopool_income")   # Gullak (4 Dec): ₹50 from a direct's Gullak, ₹50 from a full spot
 RANK_NAMES = ("Distributor", "Silver", "Gold", "Platinum", "Emerald", "Diamond")   # rank 1..6
+# Rank rewards (plan PDF, bhaiya 7 Dec): shown on the Rank screen; given by the company.
+RANK_REWARDS = {"Silver": "Press", "Gold": "Mixer", "Platinum": "Fridge", "Emerald": "Bike", "Diamond": "Car"}
 # Wallet history filter groups (Wallet screen).
 HISTORY_GROUPS = {
     "income": INCOME_TYPES,
@@ -194,10 +196,12 @@ async def verify_password_async(password: str, password_hash: Optional[str]) -> 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "activation_amount": 98700,
     "product_wallet_on_activation": 98700,
-    "video": {"reward": 2000, "days": 150, "per_day": 4, "seconds": 30},
+    # days: an active ID, from activation (bhaiya 7 Dec: 120, was 150). inactive_days: a never-activated ID, from sign-up
+    # (bhaiya 7 Dec: 30, was no limit).
+    "video": {"reward": 2000, "days": 120, "per_day": 4, "seconds": 30, "inactive_days": 30},
     # Level -> paise. Ranges are inclusive.
     "level_income": {"1": 10000, "2": 5000, "3": 2500, "4-10": 1000, "11-15": 500, "16-25": 300},
-    "cut_percent": {"tds": 2, "service": 3, "single_leg": 5},
+    "cut_percent": {"tds": 2, "service": 4, "single_leg": 5},   # 11% on every income (bhaiya 7 Dec)
     "min_withdraw": 20000,
     # P2P (Vinay 6 Nov, admin setting): on / off, to my upline up to `up_levels` (sponsor = 1) or my team up to
     # `down_levels` (was: team 1..5 or the sponsor). Nobody else (another line of the sponsor's team).
@@ -219,6 +223,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "royalty_percent": 2,        # of the month's turnover, for EACH rank pool
         "leg_cap_percent": 50,       # at most this % of the need may come from one direct's line
         "pay_day": 3,
+        # bhaiya 7 Dec: Silver+ must bring new active joinings in their team each month (from the month after the
+        # rank) of this % of the rank's need, or that rank's pool skips them. Distributor pool: only this many months.
+        "new_join_percent": 1,
+        "distributor_months": 6,
     },
     "s3_level": {"directs": 10, "months": 6},
     # 2-admin approval: an action of this amount (paise) or more waits for a second admin. 0 = OFF.
@@ -228,9 +236,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # information only. True = count them as sales in the profit (Product Wallet spend never is).
     "shop_sales_in_profit": False,
     # Gullak (Vinay + bhaiya, 4 Dec): ON; ₹100 by UTR = ₹50 sponsor + ₹50 autopool (fixed: gullakEngine); no deposit
-    # charge; 12% a year after 6 months.
+    # charge; 12% a year after 12 months (7 Dec).
     "gullak": {"enabled": True, "opening_charge": 10000, "deposit_charge_percent": 0, "interest_percent": 12,
-               "min_months": 6, "min_deposit": 10000,
+               "min_months": 12, "min_deposit": 10000,   # 12 months (bhaiya 7 Dec, was 6)
                "interest_tds_percent": 2},   # TDS on Gullak interest (CA to confirm the rate)
 
     "product_cost_percent": 5,

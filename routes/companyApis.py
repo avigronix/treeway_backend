@@ -193,6 +193,8 @@ def _check_rules(key: str, value: Any):
             fail(400, "Pay day must be from 1 to 28.")
         if not 1 <= value["leg_cap_percent"] <= 100:
             fail(400, "Team line rule must be from 1% to 100%.")
+        if not 1 <= value["distributor_months"] <= 120:
+            fail(400, "Distributor royalty months must be from 1 to 120.")
     if key == "activation_amount" and value <= 0:
         fail(400, "Activation amount must be more than 0.")
 

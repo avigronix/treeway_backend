@@ -1,4 +1,4 @@
-"""Money engine: activation, level income, 10% cut, Super 3 boards.
+"""Money engine: activation, level income, 11% cut, Super 3 boards.
 
 Rules:
 - Every function here gets `conn` and must run inside `cpo.transaction()`.
@@ -71,7 +71,7 @@ async def can_earn(conn, user_id: Optional[int]) -> bool:
 async def credit_income(conn, user_id: Optional[int], gross: int, type_: str, ref: str,
                         meta: Optional[Dict] = None, other_cut: int = 0, eligible: Optional[bool] = None,
                         s: Optional[Dict] = None, cut: Optional[Dict[str, int]] = None) -> int:
-    """Pays income after the 10% cut (2% TDS, 3% service, 5% Single Leg) and any other cut.
+    """Pays income after the 11% cut (2% TDS, 4% service, 5% Single Leg; settings) and any other cut.
     `cut` replaces the setting's percentages for this income (Gullak: 2 / 4 / 5, Vinay 4 Dec).
     If the person cannot earn (missing / blocked / company), the full amount goes to the company.
     Pass `s` (settings) so one activation never mixes old and new plan numbers."""
@@ -106,7 +106,7 @@ async def credit_income(conn, user_id: Optional[int], gross: int, type_: str, re
 
 async def bulk_credit_income(conn, type_: str, items: List[Tuple[int, int, str, Dict]], s: Dict) -> Dict[str, int]:
     """credit_income for many people at once (nightly jobs): items = (user_id, gross, ref, meta), one per user.
-    Same rules: 10% cut, blocked / not earning -> the full gross to the company. Refs already used are skipped,
+    Same rules: 11% cut, blocked / not earning -> the full gross to the company. Refs already used are skipped,
     so running it again never pays twice. Wallets are locked in user_id order (no deadlocks with P2P)."""
     if not items:
         return {"paid": 0, "lapsed": 0}
@@ -169,6 +169,15 @@ async def bulk_credit_income(conn, type_: str, items: List[Tuple[int, int, str, 
 
 
 # ================================================================ activation
+LEVELS_PER_DIRECT = 5   # bhaiya 7 Dec: 1 active direct opens 5 levels
+
+
+def levels_need(level: int) -> int:
+    """Active directs an upline needs to earn at this level: 1-5 -> 1, 6-10 -> 2 ... 21-25 -> 5."""
+    return -(-level // LEVELS_PER_DIRECT)
+
+
+# ================================================================ activation
 async def activate_user(conn, user_id: int, method: str, source_ref: str, by_user: Optional[int] = None) -> Dict:
     """Turns an inactive ID active and pays everyone. method = 'payment' | 'pin' | 'admin'.
     One activation at a time: it touches many wallets and the Super 3 line, and running
@@ -196,26 +205,36 @@ async def activate_user(conn, user_id: int, method: str, source_ref: str, by_use
                       f"yfi:{user_id}", meta)
     await company_add(conn, "turnover", s["activation_amount"], f"turnover:{user_id}", user_id, meta)
 
-    # 2. Level income to 25 uplines. Missing / blocked levels -> company.
+    # 2. Level income to 25 uplines. Missing / blocked levels -> company. A level opens with active directs
+    #    (bhaiya 7 Dec): 1 direct = levels 1-5, 2 = 1-10 ... 5 = 1-25, counted now (this member is already active,
+    #    so their sponsor's first direct opens level 1-5 at once). A locked level -> company, never paid later.
     uplines = await cpo.fetch_all(
-        "SELECT u.level, u.ancestor_id, (m.role = 'USER' AND m.status = 'active') AS ok "
-        "FROM user_uplines u JOIN users m ON m.id = u.ancestor_id WHERE u.user_id = $1",
+        "SELECT u.level, u.ancestor_id, (m.role = 'USER' AND m.status = 'active') AS ok, d.n AS directs "
+        "FROM user_uplines u JOIN users m ON m.id = u.ancestor_id "
+        "LEFT JOIN LATERAL (SELECT count(*)::int AS n FROM users c WHERE c.sponsor_id = m.id AND c.role = 'USER' "
+        "                   AND c.status = 'active') d ON m.role = 'USER' AND m.status = 'active' "
+        "WHERE u.user_id = $1",
         user_id, conn=conn,
     )
     by_level = {r["level"]: r for r in uplines}
     for level in range(1, 26):
         amount = level_amount(s["level_income"], level)
         up = by_level.get(level)
+        lmeta = {**meta, "level": level}
+        opened = bool(up and up["ok"]) and up["directs"] >= levels_need(level)
+        if up and up["ok"] and not opened:
+            lmeta |= {"locked": True, "directs": up["directs"], "need": levels_need(level)}
         await credit_income(conn, up["ancestor_id"] if up else None, amount, "level_income",
-                            f"lvl:{user_id}:{level}", {**meta, "level": level},
-                            eligible=bool(up and up["ok"]), s=s)
+                            f"lvl:{user_id}:{level}", lmeta, eligible=opened, s=s)
 
     # 3. Super 3 share (₹300) by the sponsor's real deposited shares.
     await _super3_share(conn, user, s, meta)
 
     # 4. The sponsor's active directs count at once: Distributor / Super 3 Level show now (Vinay 1 Nov).
+    #    Their 8th active direct pays a held Board 8 income (bhaiya 7 Dec).
     if user["sponsor_id"]:
         await count_directs_now(conn, [user["sponsor_id"]], s)
+        await release_super3_holds(conn, [user["sponsor_id"]], s)
 
     # 5. Gullak (4 Dec): the ₹50s held while this member was inactive are paid now.
     from gullakEngine import release_gullak_holds   # here: gullakEngine imports this module
@@ -259,8 +278,24 @@ async def _super3_share(conn, user: Dict, s: Dict, meta: Dict):
 
 
 # ================================================================ Super 3
+# Recycle IDs a full spot makes, by board (bhaiya 7 Dec, plan PDF; was 1 on every board 2-8): 7 in all. Each one
+# costs s3["recycle"] (the Board 1 entry) from that board's wallet part.
+RECYCLE_IDS = {2: 1, 3: 1, 4: 1, 5: 2, 6: 2, 7: 0, 8: 0}
+# The last board's income needs this many active directs (bhaiya 7 Dec). Until then the company holds it.
+LAST_BOARD_DIRECTS = 8
+
+
 def board_entry(s3: Dict, board: int) -> int:
     return s3["board1_entry"] * (2 ** (board - 1))
+
+
+def recycle_ids(board: int) -> int:
+    return RECYCLE_IDS.get(board, 0)
+
+
+def board_other_cut(s3: Dict, board: int) -> int:
+    """Taken from a full spot's wallet part on top of the % cut: its recycle IDs + the ₹100 Super 3 Level (board 3+)."""
+    return s3["recycle"] * recycle_ids(board) + (s3["s3_level_cut"] if board >= s3["s3_level_from_board"] else 0)
 
 
 def parent_position(position: int) -> int:
@@ -319,21 +354,28 @@ async def _board_full(conn, node: Dict, board: int, s: Dict) -> List[tuple]:
 
     nxt: List[tuple] = []
     wallet_part = income if last else entry       # the rest (2x entry) is the next board's entry
-    recycle = s3["recycle"] if board >= 2 else 0
+    n_recycle = recycle_ids(board)
     s3_level = s3["s3_level_cut"] if board >= s3["s3_level_from_board"] else 0
+    other_cut = board_other_cut(s3, board)
 
     eligible = await can_earn(conn, node["user_id"])
-    await credit_income(conn, node["user_id"], wallet_part, "super3_income", ref, meta,
-                        other_cut=recycle + s3_level, eligible=eligible, s=s)
-    if eligible and s3_level:
-        await company_add(conn, "s3_level_pool", s3_level, f"s3lvl:{node['id']}", node["user_id"], meta)
+    if last and eligible and await active_directs(conn, node["user_id"]) < LAST_BOARD_DIRECTS:
+        # Board 8 without 8 active directs: the company holds the income; paid when the 8th direct is active.
+        await cpo.insertion("super3_holds", {"node_id": node["id"], "user_id": node["user_id"], "gross": wallet_part,
+                                             "other_cut": other_cut, "s3_level": s3_level}, conn=conn, returning=None)
+        await company_add(conn, "s3_board_hold", wallet_part, f"s3hold:{node['id']}", node["user_id"], meta)
+    else:
+        await credit_income(conn, node["user_id"], wallet_part, "super3_income", ref, meta,
+                            other_cut=other_cut, eligible=eligible, s=s)
+        if eligible and s3_level:
+            await company_add(conn, "s3_level_pool", s3_level, f"s3lvl:{node['id']}", node["user_id"], meta)
 
     if last:
         await cpo.execute("UPDATE super3_journeys SET finished = TRUE WHERE id = $1", node["journey_id"], conn=conn)
     else:
         nxt.append((node["journey_id"], node["user_id"], board + 1))
-    if recycle:
-        # The recycle ID is a fresh journey. If the member was blocked, the ₹600 was
+    for _ in range(n_recycle):
+        # Each recycle ID is a fresh journey. If the member was blocked, the ₹600 was
         # already taken by the company inside credit_income, so the spot is the company's.
         uid = node["user_id"] if eligible else None
         rj = await cpo.insertion("super3_journeys", {"user_id": uid, "kind": "recycle" if uid else "company"},
@@ -342,14 +384,46 @@ async def _board_full(conn, node: Dict, board: int, s: Dict) -> List[tuple]:
     return nxt
 
 
-def super3_member_net(s3: Dict, cut_total_pct: int = 10) -> int:
+async def active_directs(conn, user_id: int) -> int:
+    return await cpo.fetch_val("SELECT count(*) FROM users WHERE sponsor_id = $1 AND role = 'USER' AND status = 'active'",
+                               user_id, conn=conn)
+
+
+async def release_super3_holds(conn, user_ids: List[int], s: Optional[Dict] = None):
+    """Pays held Board 8 incomes of these members once they are active with 8 active directs. Safe to call often:
+    a hold is released once (row lock + released_at), and nothing happens while the member is blocked."""
+    waiting = await cpo.fetch_all(
+        "SELECT h.* FROM super3_holds h JOIN users u ON u.id = h.user_id WHERE h.user_id = ANY($1::bigint[]) "
+        "AND h.released_at IS NULL AND u.role = 'USER' AND u.status = 'active' ORDER BY h.id",
+        [i for i in user_ids if i], conn=conn)
+    if not waiting:
+        return 0
+    await cpo.advisory_lock(conn, "super3")
+    s = s or await get_settings(conn)
+    paid = 0
+    for h in waiting:
+        if await active_directs(conn, h["user_id"]) < LAST_BOARD_DIRECTS:
+            continue
+        if not await cpo.fetch_val("UPDATE super3_holds SET released_at = now() WHERE id = $1 AND released_at IS NULL "
+                                   "RETURNING id", h["id"], conn=conn):
+            continue
+        meta = {"node_id": h["node_id"], "board": s["super3"]["boards"], "held_since": h["created_at"].isoformat()}
+        await company_add(conn, "s3_board_hold", -h["gross"], f"s3hold:{h['node_id']}:release", h["user_id"], meta)
+        await credit_income(conn, h["user_id"], h["gross"], "super3_income", f"s3:{h['node_id']}", meta,
+                            other_cut=h["other_cut"], eligible=True, s=s)
+        if h["s3_level"]:
+            await company_add(conn, "s3_level_pool", h["s3_level"], f"s3lvl:{h['node_id']}", h["user_id"], meta)
+        paid += 1
+    return paid
+
+
+def super3_member_net(s3: Dict, cut_total_pct: int) -> int:
     """Total a member gets over all boards of one journey (shown in the app)."""
     total = 0
     for b in range(1, s3["boards"] + 1):
         e = board_entry(s3, b)
         part = e * 3 if b == s3["boards"] else e
-        other = (s3["recycle"] if b >= 2 else 0) + (s3["s3_level_cut"] if b >= s3["s3_level_from_board"] else 0)
-        total += part - percent_of(part, cut_total_pct) - other
+        total += part - percent_of(part, cut_total_pct) - board_other_cut(s3, b)
     return total
 
 

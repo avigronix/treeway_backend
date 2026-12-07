@@ -6,7 +6,7 @@ Rules
 - Each pool row (5% of one income): half shared equally by the 10 people above the earner, half by the
   10 below. Per person = floor(floor(amount / 2) / 10). Missing people and rounding -> company.
 - A blocked member keeps their place in the line; their share goes to the company.
-- These credits are income: 10% cut, and their own 5% goes to the NEXT night's pool.
+- These credits are income: 11% cut, and their own 5% goes to the NEXT night's pool.
 
 Safety
 - One run per night (single_leg_runs.run_date UNIQUE). Steps: claim -> compute -> pay (chunks) -> done.

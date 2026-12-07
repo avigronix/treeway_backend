@@ -270,8 +270,10 @@ async def _withdraw_checks(user_id: int, amount: Optional[int] = None) -> Dict:
     # Bank OR UPI (UPI ID or QR) is enough (Vinay, 4 Dec); PAN always.
     if not u["pan"] or not ((u["bank_account"] and u["bank_ifsc"]) or u["upi_id"] or u["upi_qr"]):
         fail(400, "Add your PAN and your bank details or UPI first.")
-    if u["bank_updated_at"] and now_utc() - u["bank_updated_at"] < timedelta(hours=24):
-        fail(400, "Bank details were changed recently. You can withdraw 24 hours after the change.")
+    # 24 hours after adding or changing the bank, UPI ID or QR (bhaiya 7 Dec; before: bank only).
+    changed = max((t for t in (u["bank_updated_at"], u["upi_updated_at"]) if t), default=None)
+    if changed and now_utc() - changed < timedelta(hours=24):
+        fail(400, "Your bank or UPI details were changed recently. You can withdraw 24 hours after the change.")
     if await cpo.count("withdrawals", {"user_id": user_id, "status": "pending"}):
         fail(409, "You already have a withdrawal waiting. Please wait for it.")
     if amount is not None:

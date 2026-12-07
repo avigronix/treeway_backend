@@ -31,16 +31,19 @@ def next_run(now: datetime) -> datetime:
 
 
 def compute_ranks(users: List[Dict], s: Dict) -> Dict[int, Dict]:
-    """users: [{id, sponsor_id, active}] for every member. Returns {id: stats} for every member."""
+    """users: [{id, sponsor_id, active, new?}] for every member (new = active and activated this month).
+    Returns {id: stats} for every member."""
     ranks, cap_pct = s["ranks"]["need"], s["ranks"]["leg_cap_percent"]
     by_id = {u["id"]: u for u in users}
     sub = {u["id"]: 1 if u["active"] else 0 for u in users}     # active IDs in the line starting at u
+    sub_new = {u["id"]: 1 if u.get("new") else 0 for u in users}  # of them, activated this month
     legs: Dict[int, List[tuple]] = {u["id"]: [] for u in users}  # (line size, direct id) per direct
     directs = {u["id"]: 0 for u in users}
     for u in sorted(users, key=lambda x: x["id"], reverse=True):
         p = u["sponsor_id"]
         if p in by_id:
             sub[p] += sub[u["id"]]
+            sub_new[p] += sub_new[u["id"]]
             legs[p].append((sub[u["id"]], u["id"]))
             directs[p] += 1 if u["active"] else 0
 
@@ -62,7 +65,8 @@ def compute_ranks(users: List[Dict], s: Dict) -> Dict[int, Dict]:
                 break
             rank = r
         big = max(lines, default=(0, None))
-        out[uid] = {"active_directs": directs[uid], "active_team": team, "biggest_leg": big[0],
+        out[uid] = {"active_directs": directs[uid], "active_team": team, "new_team": sub_new[uid] - (
+                        1 if by_id[uid].get("new") else 0), "biggest_leg": big[0],
                     "biggest_leg_user": big[1], "rank": rank,
                     "next_counted": counted(rank + 1) if rank < len(RANK_NAMES) else 0}
     return out
@@ -73,6 +77,8 @@ async def run_rank_stats(run_day: Optional[date] = None, snapshot_only: bool = F
     snapshot_only: only save the month-end snapshot (run_day must be a 1st); live stats are not touched."""
     run_day = run_day or today_ist()
     as_of = datetime.combine(run_day, datetime.min.time(), IST)
+    # The month being counted is the one that just ended at as_of's midnight (on the 1st: last month, whole).
+    month_from = datetime.combine((run_day - timedelta(days=1)).replace(day=1), datetime.min.time(), IST)
     s = await get_settings()
     await cpo.connect()
     async with cpo.pool.acquire() as lock_conn:
@@ -80,16 +86,17 @@ async def run_rank_stats(run_day: Optional[date] = None, snapshot_only: bool = F
             return None
         try:
             rows = await cpo.fetch_all(
-                "SELECT id, sponsor_id, (status = 'active' AND activated_at < $1) AS active FROM users "
-                "WHERE role = 'USER' AND status <> 'removed'", as_of)
+                "SELECT id, sponsor_id, (status = 'active' AND activated_at < $1) AS active, "
+                "(status = 'active' AND activated_at < $1 AND activated_at >= $2) AS new FROM users "
+                "WHERE role = 'USER' AND status <> 'removed'", as_of, month_from)
             stats = compute_ranks(rows, s)
             async with cpo.transaction() as conn:
                 await conn.execute("CREATE TEMP TABLE rs (LIKE user_rank_stats) ON COMMIT DROP")
                 await conn.copy_records_to_table("rs", records=[
                     (uid, v["active_directs"], v["active_team"], v["biggest_leg"], v["biggest_leg_user"], v["rank"],
-                     v["next_counted"], as_of) for uid, v in stats.items()],
+                     v["next_counted"], as_of, v["new_team"]) for uid, v in stats.items()],
                     columns=["user_id", "active_directs", "active_team", "biggest_leg", "biggest_leg_user", "rank",
-                             "next_counted", "computed_at"])
+                             "next_counted", "computed_at", "new_team"])
                 if not snapshot_only:
                     await _save_live(conn, s, run_day)
                     # IDs activated after midnight (before this run) were counted at once; keep that.
@@ -112,7 +119,8 @@ async def _save_live(conn, s: Dict, run_day: date):
         "INSERT INTO user_rank_stats SELECT * FROM rs ON CONFLICT (user_id) DO UPDATE SET "
         "active_directs = EXCLUDED.active_directs, active_team = EXCLUDED.active_team, "
         "biggest_leg = EXCLUDED.biggest_leg, biggest_leg_user = EXCLUDED.biggest_leg_user, "
-        "rank = EXCLUDED.rank, next_counted = EXCLUDED.next_counted, computed_at = EXCLUDED.computed_at")
+        "rank = EXCLUDED.rank, next_counted = EXCLUDED.next_counted, computed_at = EXCLUDED.computed_at, "
+        "new_team = EXCLUDED.new_team")
     # Super 3 Level: first time with 10 active directs -> reached on the day that just ended.
     await cpo.execute(
         "UPDATE users u SET s3l_reached_on = $2 FROM rs WHERE rs.user_id = u.id "
@@ -150,8 +158,9 @@ async def _snapshot(conn, month: date, as_of: datetime):
     if not await cpo.fetch_val("INSERT INTO rank_snapshot_months (month, as_of) VALUES ($1, $2) "
                                "ON CONFLICT DO NOTHING RETURNING month", month, as_of, conn=conn):
         return
-    await cpo.execute("INSERT INTO rank_snapshots (month, user_id, rank, active_directs, active_team) "
-                      "SELECT $1, user_id, rank, active_directs, active_team FROM rs WHERE rank > 0", month, conn=conn)
+    await cpo.execute("INSERT INTO rank_snapshots (month, user_id, rank, active_directs, active_team, new_team) "
+                      "SELECT $1, user_id, rank, active_directs, active_team, new_team FROM rs WHERE rank > 0",
+                      month, conn=conn)
     logger.info("rank snapshot saved for %s", month)
 
 

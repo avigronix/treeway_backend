@@ -5,14 +5,15 @@ Rules (SRS 4.1 + Vinay, 14 Oct 2026; video count per day: Vinay, 31 Oct):
   (video.seconds), checked by the server.
 - Videos go in order; starting a video again (app closed) restarts its timer.
 - The moment the day's last video is done (1 of 1, 3 of 3, 4 of 4 ...), ₹20 (video.reward) goes to the Product
-  Wallet in the same request, once per day (ref yfi:{user}:{date}), no 10% cut. The count used for the ₹20 is
+  Wallet in the same request, once per day (ref yfi:{user}:{date}), no 11% cut. The count used for the ₹20 is
   read from the database in that request, never from the 30-second cache.
 - A day without videos has none: no lock, no ₹20 (no fallback to another day's links any more).
-- Active IDs from the activation date (Day 1) to Day 150 (video.days). A missed day is lost.
-- Inactive IDs too (Vinay, 3 Nov: the Cash Book brings free members, the ₹20 pulls them to activate): every day
-  from the sign-up date while inactive, no day limit, the same ₹20 in the Product Wallet (only the Shop uses it,
-  and the Shop needs an active ID) and the same login lock. These days have no day number and do not count:
-  activation starts Day 1 of 150 fresh. Activating on a day already watched does not pay that day again.
+- Active IDs from the activation date (Day 1) to Day 120 (video.days; bhaiya 7 Dec, was 150). A missed day is lost.
+- Inactive IDs too (Vinay, 3 Nov: the Cash Book brings free members, the ₹20 pulls them to activate): from the
+  sign-up date while inactive, only the first 30 calendar days (video.inactive_days; bhaiya 7 Dec, was no limit),
+  the same ₹20 in the Product Wallet (only the Shop uses it, and the Shop needs an active ID) and the same login
+  lock. These days have no day number and do not count: activation starts Day 1 of 120 fresh. Activating on a day
+  already watched does not pay that day again.
 - The day is the IST date. A video started before midnight must be started again after midnight.
 - Start time (Vinay, 22 Oct): each day's videos go live at the admin's IST start time (default 12:00 AM).
   Before it the app is open (no lock, no ₹20 yet); from it the lock comes. A live day's time can move earlier,
@@ -97,8 +98,10 @@ async def _member_day(user_id: int) -> Dict:
         "free": free,
         # The first day that counts: activation (Day 1), or sign-up for an inactive ID.
         "since": first_at.astimezone(IST).date() if first_at else None,
-        "eligible": free or (u["role"] == "USER" and u["status"] == "active"
-                             and n is not None and 1 <= n <= s["days"]),
+        # An inactive ID: sign-up day + the next 29 days (30 calendar days, a missed day counts too).
+        "free_over": free and (today - first_at.astimezone(IST).date()).days >= s["inactive_days"],
+        "eligible": (free and (today - first_at.astimezone(IST).date()).days < s["inactive_days"])
+                    or (u["role"] == "USER" and u["status"] == "active" and n is not None and 1 <= n <= s["days"]),
     }
 
 
@@ -106,6 +109,9 @@ async def _check_can_watch(md: Dict):
     if not md["eligible"]:
         if md["day_no"] and md["day_no"] > md["s"]["days"]:
             fail(400, f"Your {md['s']['days']} days of daily videos are complete.")
+        if md["free_over"]:
+            fail(400, f"Your {md['s']['inactive_days']} free days of daily videos are complete. "
+                      f"Activate your ID to watch for {md['s']['days']} days more.")
         fail(400, "Daily videos are not open for your ID.")
     if md["starts_at"]:
         fail(400, f"Today's videos start at {md['starts_at'].astimezone(IST):%-I:%M %p}.")
@@ -141,13 +147,14 @@ async def videos_today(user=Depends(tokenRequired())):
             videos.append({**v, "status": status, "seconds_left": left})
     all_done = row["rewarded_at"] is not None
     return respond({"msg": "", "status": 200, "data": {
-        "date": md["today"], "day_no": md["day_no"], "days_total": s["days"], "eligible": md["eligible"],
+        "date": md["today"], "day_no": md["day_no"], "days_total": s["inactive_days"] if md["free"] else s["days"],
+        "eligible": md["eligible"], "free_over": md["free_over"],
         "ready": md["ready"], "starts_at": md["starts_at"],
         "locked": md["eligible"] and md["ready"] and not all_done,
         "all_done": all_done, "done_count": row["done_slots"], "per_day": len(md["videos"]),
         "seconds": s["seconds"], "reward": rupees(s["reward"]), "videos": videos,
         "days_earned": earned["days"], "earned_total": rupees(earned["total"]),
-        "max_total": rupees(s["reward"] * s["days"]),
+        "max_total": rupees(s["reward"] * (s["inactive_days"] if md["free"] else s["days"])),
     }})
 
 
@@ -223,16 +230,18 @@ async def videos_history(days: int = Query(14, ge=1, le=150), user=Depends(token
     md = await _member_day(user["id"])
     if md["since"] is None:
         return respond({"msg": "", "status": 200, "data": {"days": [], "done": 0, "missed": 0}})
-    span = (md["today"] - md["since"]).days + 1 if md["free"] else min(md["day_no"], md["s"]["days"])
-    first = md["today"] - timedelta(days=min(days, span) - 1)
+    # The days that count end at the last free day (inactive) or Day 120 (active); later days are not "missed".
+    limit = md["s"]["inactive_days"] if md["free"] else md["s"]["days"]
+    last = min(md["today"], md["since"] + timedelta(days=limit - 1))
+    first = max(md["since"], last - timedelta(days=days - 1))
     done = {r["d"] for r in await cpo.fetch_all(
         "SELECT (meta->>'date')::date AS d FROM wallet_ledger WHERE user_id = $1 AND type = 'yfi_daily' "
         "AND created_at >= $2", user["id"], datetime.combine(first, datetime.min.time(), IST))}
     had = {r["video_date"] for r in await cpo.fetch_all(
         "SELECT DISTINCT video_date FROM daily_videos WHERE video_date BETWEEN $1 AND $2 AND slot <= $3",
-        first, md["today"], md["s"]["per_day"])}
+        first, last, md["s"]["per_day"])}
     out = []
-    for i in range((md["today"] - first).days + 1):
+    for i in range((last - first).days + 1):
         d = first + timedelta(days=i)
         out.append({"date": d, "done": d in done, "off": d not in done and d not in had})
     # Today is not "missed" yet.

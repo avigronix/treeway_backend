@@ -2,9 +2,16 @@
 
 Royalty (SRS 4.4, Vinay 14 Oct 2026)
 - Turnover of the month = its activations x ₹987 (company_ledger 'turnover').
-- Each of the 6 rank pools = royalty_percent (2%) of turnover, shared equally by members whose rank on the
-  month's last day (rank_snapshots) is that rank. A member gets only their own top rank's pool.
-- Empty pool and rounding -> company (royalty_company). Blocked on payout day -> their share to the company.
+- Each of the 6 rank pools = royalty_percent (2%) of turnover, shared equally by the members who qualify for it.
+  Rank = the rank on the month's last day (rank_snapshots).
+- Last 2 ranks (bhaiya 7 Dec, plan PDF): a member is in the pool of their top rank AND the rank just below it
+  (Silver: Distributor + Silver; Diamond: Emerald + Diamond). One payout row per member (the sum).
+- Distributor pool: only for `distributor_months` (6) months, from the month the member first had any rank.
+- Silver and up, from the month after the member first had that rank: the month's new active joinings in their
+  full team (rank_snapshots.new_team) must be at least `new_join_percent` (1%) of that rank's need, rounded up
+  (Silver 1, Gold 5, Platinum 50, Emerald 200, Diamond 1,000). If not, that pool skips them and is shared by the
+  others who qualify (not to the company).
+- A pool nobody qualifies for, and rounding -> company (royalty_company). Blocked on payout day -> company.
 
 Super 3 Level (SRS 4.6, Vinay 14 Oct 2026)
 - Pool = the month's ₹100s from board 3+ incomes (company_ledger 's3_level_pool').
@@ -12,7 +19,7 @@ Super 3 Level (SRS 4.6, Vinay 14 Oct 2026)
   (6 payouts, starting on the pay day after the month they reached 10). Fixed once reached.
 - No one eligible and rounding -> company (s3_level_company). Blocked on payout day -> company.
 
-Both are income (10% cut, 5% to the Single Leg pool). Admin presses Pay on/after the pay day; a backup run
+Both are income (11% cut, 5% to the Single Leg pool). Admin presses Pay on/after the pay day; a backup run
 pays at 18:00 IST on any day from the pay day if the admin has not. Same safety as Single Leg: one run per
 month and kind, chunks, unique refs (roy:/s3l:{run}:{user}), resume after a crash, a job lock.
 """
@@ -46,6 +53,38 @@ async def pay_date(m: date) -> date:
     return next_month(m).replace(day=(await get_settings())["ranks"]["pay_day"])
 
 
+# ================================================================ royalty rules (bhaiya 7 Dec)
+def new_join_target(s: Dict, rank: int) -> int:
+    """New active joinings a member of this rank needs in a month: 1% of the rank's need, rounded up (Silver+)."""
+    if rank < 2:
+        return 0
+    need = s["ranks"]["need"][RANK_NAMES[rank - 1]]
+    return -(-need * s["ranks"]["new_join_percent"] // 100)
+
+
+async def first_rank_months(m: date, conn=None) -> Dict[int, Dict[int, date]]:
+    """{user: {rank k: the first month-end snapshot (up to m) where they had rank k or higher}}."""
+    rows = await cpo.fetch_all("SELECT user_id, rank, min(month) AS first FROM rank_snapshots WHERE month <= $1 "
+                               "GROUP BY user_id, rank", m, conn=conn)
+    out: Dict[int, Dict[int, date]] = {}
+    for r in rows:
+        f = out.setdefault(r["user_id"], {})
+        for k in range(1, r["rank"] + 1):
+            if k not in f or r["first"] < f[k]:
+                f[k] = r["first"]
+    return out
+
+
+def royalty_qualifies(x: Dict, pool: int, m: date, first: Dict[int, date], s: Dict) -> bool:
+    """x = this month's snapshot row (rank, new_team). Is the member in this rank pool for month m?"""
+    if pool == 1:
+        since = first.get(1, m)
+        return m <= add_months(since, s["ranks"]["distributor_months"] - 1)
+    if first.get(pool, m) >= m:
+        return True                 # the month the rank was first reached: no target yet
+    return x["new_team"] >= new_join_target(s, pool)
+
+
 # ================================================================ plan (preview and payout use the same numbers)
 async def plan(m: date, conn=None) -> Dict:
     """Who gets how much for month `m`. Reads only; the payout saves exactly this."""
@@ -55,15 +94,23 @@ async def plan(m: date, conn=None) -> Dict:
                                    "AND created_at >= $1 AND created_at < $2", start, end, conn=conn)
     snap = await cpo.fetch_one("SELECT as_of FROM rank_snapshot_months WHERE month = $1", m, conn=conn)
     pool_each = percent_of(turnover, s["ranks"]["royalty_percent"])
-    members = await cpo.fetch_all("SELECT user_id, rank FROM rank_snapshots WHERE month = $1", m, conn=conn) if snap else []
-    ranks, royalty_shares, royalty_company = [], [], 0
+    members = await cpo.fetch_all("SELECT user_id, rank, new_team FROM rank_snapshots WHERE month = $1", m,
+                                  conn=conn) if snap else []
+    first = await first_rank_months(m, conn)
+    ranks, royalty_company = [], 0
+    gross: Dict[int, int] = {}
+    top = {x["user_id"]: x["rank"] for x in members}
     for r, name in enumerate(RANK_NAMES, start=1):
-        ids = [x["user_id"] for x in members if x["rank"] == r]
+        cands = [x for x in members if x["rank"] in (r, r + 1)]
+        ids = [x["user_id"] for x in cands if royalty_qualifies(x, r, m, first.get(x["user_id"], {}), s)]
         each = pool_each // len(ids) if ids else 0
         left = pool_each - each * len(ids)
         royalty_company += left
-        ranks.append({"rank": r, "name": name, "pool": pool_each, "members": len(ids), "each": each, "to_company": left})
-        royalty_shares += [(uid, each, r) for uid in ids if each > 0]
+        ranks.append({"rank": r, "name": name, "pool": pool_each, "members": len(ids), "each": each, "to_company": left,
+                      "skipped": len(cands) - len(ids)})
+        for uid in ids:
+            gross[uid] = gross.get(uid, 0) + each
+    royalty_shares = [(uid, g, top[uid]) for uid, g in sorted(gross.items()) if g > 0]
 
     s3l_pool = await cpo.fetch_val(
         "SELECT coalesce(sum(amount), 0)::bigint FROM company_ledger WHERE type = 's3_level_pool' AND amount > 0 "

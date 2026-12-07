@@ -3,7 +3,7 @@
 from base import *
 from rankStats import next_run
 from models import responses as R
-from monthlyPayouts import pay_month, plan
+from monthlyPayouts import add_months, first_rank_months, new_join_target, pay_month, plan
 
 rankApi = APIRouter()
 
@@ -17,13 +17,14 @@ async def my_rank(user=Depends(tokenRequired())):
         "SELECT r.*, b.full_name AS biggest_leg_name, b.user_code AS biggest_leg_code FROM user_rank_stats r "
         "LEFT JOIN users b ON b.id = r.biggest_leg_user WHERE r.user_id = $1", user["id"])
     st = st or {"active_directs": 0, "active_team": 0, "biggest_leg": 0, "rank": 0, "next_counted": 0,
-                "computed_at": None, "biggest_leg_name": None, "biggest_leg_code": None}
+                "computed_at": None, "biggest_leg_name": None, "biggest_leg_code": None, "new_team": 0}
     rank = st["rank"]
     ranks = []
     for i, name in enumerate(RANK_NAMES, start=1):
         kind = "active directs" if i == 1 else "active team"
         ranks.append({"rank": i, "name": name, "need": need[name], "counts": kind,
-                      "status": "done" if i <= rank else ("next" if i == rank + 1 else "locked")})
+                      "status": "done" if i <= rank else ("next" if i == rank + 1 else "locked"),
+                      "reward": RANK_REWARDS.get(name), "new_joins_needed": new_join_target(s, i)})
     # Live, so the screen never waits for the night (Vinay 26 Oct "5 directs but no rank", 1 Nov "turant").
     live = await cpo.fetch_one(
         "SELECT count(*) AS joined, count(*) FILTER (WHERE status = 'active') AS active_now FROM users "
@@ -44,7 +45,19 @@ async def my_rank(user=Depends(tokenRequired())):
     first_pay = None
     if me["s3l_reached_on"]:
         first_pay = (me["s3l_reached_on"].replace(day=28) + timedelta(days=4)).replace(day=s["ranks"]["pay_day"])
+    # Royalty rules (bhaiya 7 Dec). First months come from month-end snapshots; a rank reached this month counts
+    # from this month (its snapshot is taken at the month end).
+    this_month = today_ist().replace(day=1)
+    first = (await first_rank_months(this_month)).get(user["id"], {})
+    f_own, f_dist = first.get(rank, this_month), first.get(1, this_month)
+    dist_until = add_months(f_dist, s["ranks"]["distributor_months"] - 1) if rank else None
+    pools = [RANK_NAMES[k - 1] for k in (rank - 1, rank) if k >= 1
+             and (k != 1 or this_month <= dist_until)]
+    royalty = {"pools": pools, "new_joins_this_month": st["new_team"],
+               "new_joins_needed": new_join_target(s, rank), "target_from": add_months(f_own, 1) if rank >= 2 else None,
+               "distributor_until": dist_until}
     return respond({"msg": "", "status": 200, "data": {
+        "royalty": royalty,
         "as_of": st["computed_at"], "rank": rank, "rank_name": RANK_NAMES[rank - 1] if rank else None,
         "active_directs": st["active_directs"], "active_team": st["active_team"], "ranks": ranks, "next": nxt,
         "leg_cap_percent": cap_pct, "pay_day": s["ranks"]["pay_day"],

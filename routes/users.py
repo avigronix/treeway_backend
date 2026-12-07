@@ -345,7 +345,8 @@ async def upi_detail_otp(user=Depends(tokenRequired())):
 @userApi.put("/users/upi-detail", response_model=R.Envelope[R.NoData])
 async def upi_detail(request: Request, user=Depends(tokenRequired())):
     """UPI ID and / or QR picture for withdrawals (Vinay, 4 Dec). Multipart: upi_id, pan (if none saved), otp, qr,
-    qr_remove=1. Needs an email OTP; unlike the bank, withdrawals do NOT pause. Both empty = UPI removed.
+    qr_remove=1. Needs an email OTP; like the bank, withdrawals pause 24 hours after it (bhaiya 7 Dec). Both empty =
+    UPI removed.
     An old QR file is kept: a withdrawal asked before the change still shows the QR it was asked with."""
     data, form = await read_form(request, UpiModel)
     qr_file = form.get("qr")

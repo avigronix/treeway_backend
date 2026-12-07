@@ -2,7 +2,7 @@ import math
 
 from base import *
 from models import responses as R
-from mlmEngine import board_entry, child_positions, parent_position, super3_member_net
+from mlmEngine import LAST_BOARD_DIRECTS, board_entry, board_other_cut, child_positions, parent_position, super3_member_net
 
 matrixApi = APIRouter()
 
@@ -17,8 +17,7 @@ async def _speed(board: int) -> float:
 def _board_net(s3: Dict, cut: int, board: int) -> int:
     e = board_entry(s3, board)
     part = e * 3 if board == s3["boards"] else e
-    other = (s3["recycle"] if board >= 2 else 0) + (s3["s3_level_cut"] if board >= s3["s3_level_from_board"] else 0)
-    return part - percent_of(part, cut) - other
+    return part - percent_of(part, cut) - board_other_cut(s3, board)
 
 
 @matrixApi.get("/super3/status", response_model=R.Envelope[R.Super3Status])
@@ -70,6 +69,10 @@ async def super3_status_data(uid: int, with_eta: bool = True) -> Dict:
         # in_super3 comes from real deposited shares, not the direct count (a share lapses while blocked).
         "in_super3": me["s3_shares"] == 2, "s3_shares": me["s3_shares"],
         "on_hold": rupees(held),
+        # Board 8 income waiting for 8 active directs (bhaiya 7 Dec).
+        "board8_held": rupees(await cpo.fetch_val(
+            "SELECT coalesce(sum(gross), 0) FROM super3_holds WHERE user_id = $1 AND released_at IS NULL", uid)),
+        "board8_directs_needed": LAST_BOARD_DIRECTS,
         "journeys": journeys,
         "boards": [{"board": b, "entry": rupees(board_entry(s3, b)), "you_get": rupees(_board_net(s3, cut, b))}
                    for b in range(1, s3["boards"] + 1)],
