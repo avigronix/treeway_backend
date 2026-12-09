@@ -16,9 +16,9 @@ Tick each line on the server, in order. `deploy/preflight.py` checks most of the
 - [ ] pm2: `pm2 start deploy/pm2/ecosystem.config.js && pm2 save && pm2 startup`; pm2-logrotate set
 - [ ] DNS: A records `treeway.co.in` and `api.treeway.co.in` → server IP
 - [ ] nginx: copy `nginx/treeway-headers.conf` + `nginx/treeway-proxy.conf` to `/etc/nginx/treeway/`, enable
-      `treeway-api.conf` and `treeway-web.conf`, certificates with `sudo certbot --nginx -d treeway.co.in -d api.treeway.co.in`
-      (behind Cloudflare instead: origin certificate + `scripts/update_cloudflare_ips.sh`, SSL "Full (strict)")
-- [ ] Cloudflare rate-limiting rule: `/api/v1/users/login*`, more than 30 requests / minute / IP -> block 10 min
+      `treeway-api.conf` and `treeway-web.conf` with a Cloudflare Origin Certificate in `/etc/ssl/treeway/` +
+      `scripts/update_cloudflare_ips.sh`, SSL "Full (strict)": all steps in `CLOUDFLARE.md`
+- [ ] Cloudflare settings + rate-limiting rule + "Attack: only India" rule (off): `CLOUDFLARE.md` Part 3
 - [ ] Cloudflare Cache Rule "Bypass cache" for `/sw.js`, `/workbox-*.js`, `/index.html`, `/manifest.webmanifest`
       (an old cached `sw.js` keeps members on an old app; seen 31 Oct). Check:
       `curl -sI https://treeway.co.in/sw.js` shows `cache-control: no-cache` and no `cf-cache-status: HIT`.
@@ -29,7 +29,7 @@ Tick each line on the server, in order. `deploy/preflight.py` checks most of the
 - [ ] Cron: healthcheck, backup, restore drill, Cloudflare IPs (see `monitor/README.md`)
 - [ ] App (frontend): `cd ~/web && git pull --ff-only` (dist/ comes ready-built) → nginx serves `~/web/dist` (see README step 6b)
 - [ ] Open `https://treeway.co.in` on a phone: login screen loads; `https://treeway.co.in/api/v1/health` and `https://api.treeway.co.in/api/v1/health` say ok
-- [ ] Outside uptime monitor on `https://api.treeway.co.in/api/v1/health` with SMS
+- [ ] Outside uptime monitor on `https://treeway.co.in/api/v1/health` (`docs/UPTIME_MONITOR.md`)
 
 ## First login and company setup
 - [ ] Admin login with the password; the OTP arrives at `ADMIN_EMAIL` (this tests SMTP for real)

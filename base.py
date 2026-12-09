@@ -33,6 +33,8 @@ logger = logging.getLogger("treeway")
 SECRET_KEY = os.environ.get("SECRET_KEY", "")
 ALGORITHM = os.environ.get("ALGORITHM", "HS256")
 TOKEN_EXPIRATION_MINUTES = int(os.environ.get("TOKEN_EXPIRATION_MINUTES", 720))
+# An admin is logged out after this long without touching the app (bhaiya, 7 Dec: an open laptop / phone).
+ADMIN_IDLE_SECONDS = int(os.environ.get("ADMIN_IDLE_MINUTES", 60)) * 60
 APP_ENV = os.environ.get("APP_ENV", "local")
 IS_LOCAL = APP_ENV == "local"
 # local = a developer's machine, e2e = the throwaway server for frontend end-to-end tests (scripts/e2e_server.py),
@@ -203,6 +205,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "level_income": {"1": 10000, "2": 5000, "3": 2500, "4-10": 1000, "11-15": 500, "16-25": 300},
     "cut_percent": {"tds": 2, "service": 4, "single_leg": 5},   # 11% on every income (bhaiya 7 Dec)
     "min_withdraw": 20000,
+    # A withdrawal is a multiple of this (Vinay 8 Dec: ₹100, 200, 300 ...; not the whole odd balance).
+    "withdraw_multiple": 10000,
     # P2P (Vinay 6 Nov, admin setting): on / off, to my upline up to `up_levels` (sponsor = 1) or my team up to
     # `down_levels` (was: team 1..5 or the sponsor). Nobody else (another line of the sponsor's team).
     "p2p": {"fee_percent": 3, "min": 10000, "max": 300000, "daily_max": 300000,
@@ -235,10 +239,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # Until the CA confirms: shop purchases paid from the Fund / Income wallets are shown in the P&L for
     # information only. True = count them as sales in the profit (Product Wallet spend never is).
     "shop_sales_in_profit": False,
-    # Gullak (Vinay + bhaiya, 4 Dec): ON; ₹100 by UTR = ₹50 sponsor + ₹50 autopool (fixed: gullakEngine); no deposit
+    # Gullak (Vinay + bhaiya, 4 Dec): ON; ₹100 = ₹40 sponsor + ₹50 autopool + ₹10 company (fixed: gullakEngine); no deposit
     # charge; 12% a year after 12 months (7 Dec).
     "gullak": {"enabled": True, "opening_charge": 10000, "deposit_charge_percent": 0, "interest_percent": 12,
-               "min_months": 12, "min_deposit": 10000,   # 12 months (bhaiya 7 Dec, was 6)
+               "min_months": 12, "min_deposit": 2100,   # 12 months (bhaiya 7 Dec, was 6); min ₹21 (Vinay 7 Dec, was ₹100)
                "interest_tds_percent": 2},   # TDS on Gullak interest (CA to confirm the rate)
 
     "product_cost_percent": 5,
@@ -329,6 +333,7 @@ def create_token(user: Dict[str, Any]) -> str:
         "sub": str(user["id"]),
         "role": user["role"],
         "tv": user["token_version"],
+        "sid": secrets.token_hex(8),   # one id per login (admin idle logout keeps the last use per login)
         "exp": datetime.now(timezone.utc) + timedelta(minutes=TOKEN_EXPIRATION_MINUTES),
         "iat": datetime.now(timezone.utc),
     }
@@ -355,6 +360,27 @@ async def load_auth_user(user_id: int) -> Optional[Dict[str, Any]]:
 
 async def forget_auth_user(user_id: int):
     await redis_client.delete(f"auth:user:{user_id}")
+
+
+async def check_admin_idle(request: Request, user_id: int, payload: Dict[str, Any]):
+    """Admin sessions end after ADMIN_IDLE_SECONDS with no use. The app sends X-Idle-Seconds = how long since the
+    admin last tapped or typed, so its own 60 s refreshes never keep a session alive. The last use is kept per token
+    (its sid; iat for tokens made before sid); a token with no record counts from its login. Once idle, that token
+    never works again."""
+    key = f"admin:active:{user_id}:{payload.get('sid') or payload.get('iat')}"
+    now = time.time()
+    try:
+        idle = min(max(int(request.headers.get("X-Idle-Seconds", "0")), 0), 10 * 365 * 86400)
+    except ValueError:
+        idle = 0
+    saved = await redis_client.get(key)
+    last = float(saved) if saved else float(payload.get("iat") or 0)
+    if now - last > ADMIN_IDLE_SECONDS:
+        fail(401, f"You were logged out after {ADMIN_IDLE_SECONDS // 60} minutes with no use. Please log in again.",
+             "Idle")
+    active = max(last, now - idle)
+    if active > last or not saved:
+        await redis_client.set(key, f"{active:.0f}", ex=ADMIN_IDLE_SECONDS + 600)
 
 
 def tokenRequired(accessRole: List[str] = [], activeOnly: bool = False, allowDoctor: bool = False,
@@ -384,6 +410,8 @@ def tokenRequired(accessRole: List[str] = [], activeOnly: bool = False, allowDoc
             fail(403, "This ID is blocked. Please contact support.", "Blocked")
         if user["token_version"] != payload.get("tv"):
             fail(401, "Please log in again.", "Unauthorized")
+        if user["role"] == "ADMIN":
+            await check_admin_idle(request, user["id"], payload)
         if accessRole and user["role"] not in accessRole:
             fail(403, "You do not have access to this.", "Forbidden")
         if user["role"] == "DOCTOR" and "DOCTOR" not in accessRole and not allowDoctor:

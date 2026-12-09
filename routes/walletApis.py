@@ -1,6 +1,7 @@
 import asyncpg
 
 from adminApproval import ask_second_admin, needs_second_admin, waiting_response
+import alarms
 from base import *
 from models import responses as R
 from gullakEngine import PRICE as GULLAK_PRICE, buy_gullak
@@ -279,6 +280,11 @@ async def _withdraw_checks(user_id: int, amount: Optional[int] = None) -> Dict:
     if amount is not None:
         if amount < s["min_withdraw"]:
             fail(400, f"Minimum withdrawal is ₹{rupees(s['min_withdraw']):g}.")
+        step = s["withdraw_multiple"]
+        if step > 0 and amount % step:
+            first = -(-s["min_withdraw"] // step) * step   # the smallest allowed amount
+            like = ", ".join(f"₹{rupees(first + i * step):g}" for i in range(3))
+            fail(400, f"Withdraw in multiples of ₹{rupees(step):g}, like {like}.")
         bal = await cpo.fetch_val("SELECT income FROM wallets WHERE user_id = $1", user_id)
         if amount > bal:
             fail(400, "Not enough balance in your Income Wallet.")
@@ -306,6 +312,7 @@ async def withdrawal_request(body: WithdrawModel, user=Depends(tokenRequired(act
             await wallet_move(conn, user["id"], "income", -amount, "withdrawal", f"wd:{wd_id}", {"withdrawal_id": wd_id})
     except asyncpg.UniqueViolationError:
         fail(409, "You already have a withdrawal waiting. Please wait for it.")
+    await alarms.withdrawal_asked(amount)
     return respond({"msg": "Withdrawal requested. Our team will pay it to your bank or UPI.", "status": 201,
                     "data": {"id": wd_id, "amount": rupees(amount)}})
 
@@ -326,15 +333,20 @@ async def my_withdrawals(cursor: Optional[str] = Query(None, max_length=200), pa
 async def admin_withdrawals(status: str = "pending", search: Optional[str] = Query(None, max_length=40), cursor: Optional[str] = Query(None, max_length=200), 
                             page: int = 1, limit: int = 20, user=Depends(tokenRequired(["ADMIN"]))):
     # reviewed_by_name: which admin paid / rejected it stays on record (Vinay, 15 Oct).
-    sql = ("SELECT w.*, u.user_code, u.full_name, u.mobile, r.full_name AS reviewed_by_name, w.id AS _k "
+    sql = ("SELECT w.*, u.user_code, u.full_name, u.mobile, r.full_name AS reviewed_by_name, "
+           "c.full_name AS cleared_by_name, ap.id AS approval_id, ap.id IS NOT NULL AS waiting_second_admin, "
+           "q.full_name AS asked_by_name, coalesce(ap.requested_by <> $2, false) AS i_can_clear, w.id AS _k "
            "FROM withdrawals w JOIN users u ON u.id = w.user_id LEFT JOIN users r ON r.id = w.reviewed_by "
-           "WHERE w.status = $1")
-    args: List[Any] = [status]
+           "LEFT JOIN users c ON c.id = w.cleared_by "
+           "LEFT JOIN admin_approvals ap ON ap.action = 'withdrawal_clear' AND ap.target = w.id::text "
+           "AND ap.status = 'pending' LEFT JOIN users q ON q.id = ap.requested_by WHERE w.status = $1")
+    args: List[Any] = [status, user["id"]]
     if search:
         args.append(search.strip().upper())
-        sql += " AND (u.user_code = $2 OR u.mobile = $2 OR w.utr = $2)"
+        sql += " AND (u.user_code = $3 OR u.mobile = $3 OR w.utr = $3)"
     data = await cpo.paginate(sql, *args, desc=False, page=page, limit=limit, cursor=cursor)  # oldest first
     for r in data["rows"]:
+        r["needs_second_admin"] = r["status"] == "pending" and await withdrawal_needs_clear(r)
         r["amount"] = rupees(r["amount"])
     c = await cpo.fetch_one(
         "SELECT count(*) FILTER (WHERE status = 'pending') AS pending, "
@@ -349,16 +361,51 @@ async def admin_withdrawals(status: str = "pending", search: Optional[str] = Que
     return respond({"msg": "", "status": 200, "data": data})
 
 
+async def _lock_pending_withdrawal(conn, wd_id: int) -> Dict:
+    wd = await cpo.find_one("withdrawals", {"id": wd_id}, conn=conn, for_update=True)
+    if not wd:
+        fail(404, "Withdrawal not found.")
+    if wd["status"] != "pending":
+        fail(409, f"This withdrawal is already {wd['status']}.")
+    return wd
+
+
+async def withdrawal_needs_clear(wd: Dict) -> bool:
+    """A big withdrawal (2-admin approval on) must be cleared by a second admin before it is paid (bhaiya, 7 Dec)."""
+    return wd["cleared_by"] is None and await needs_second_admin(wd["amount"])
+
+
+async def do_clear_withdrawal(conn, wd_id: int, admin_id: int, requested_by: int):
+    """Runs when a second admin approves 'withdrawal_clear': from now on it can be paid."""
+    wd = await _lock_pending_withdrawal(conn, wd_id)   # rejected meanwhile -> 409 (one ask per withdrawal at a time)
+    await cpo.execute("UPDATE withdrawals SET cleared_by = $2, cleared_at = now() WHERE id = $1", wd_id, admin_id,
+                      conn=conn)
+    await audit(conn, admin_id, "withdrawal_cleared", str(wd_id), {"amount": wd["amount"], "asked_by": requested_by})
+
+
+@walletApi.post("/admin/withdrawals/{wdId}/ask-second-admin", response_model=R.Envelope[R.NoData],
+                responses=R.WAITING)
+async def ask_clear_withdrawal(wdId: int, admin=Depends(tokenRequired(["ADMIN"]))):
+    """Step 1 of a big withdrawal: a different admin must say yes before anyone pays it."""
+    async with cpo.transaction() as conn:
+        wd = await _lock_pending_withdrawal(conn, wdId)
+        if not await withdrawal_needs_clear(wd):
+            fail(400, "This withdrawal does not need a second admin. You can pay it.")
+        who = await cpo.fetch_one("SELECT user_code, full_name FROM users WHERE id = $1", wd["user_id"], conn=conn)
+        approval_id = await ask_second_admin(conn, admin, "withdrawal_clear", str(wdId), wd["amount"],
+                                             {"wd_id": wdId, **who})
+    return respond(waiting_response(approval_id, wd["amount"]))
+
+
 @walletApi.post("/admin/withdrawals/{wdId}/review", response_model=R.Envelope[R.NoData])
 async def review_withdrawal(wdId: int, body: WithdrawReviewModel, admin=Depends(tokenRequired(["ADMIN"]))):
     try:
         async with cpo.transaction() as conn:
-            wd = await cpo.find_one("withdrawals", {"id": wdId}, conn=conn, for_update=True)
-            if not wd:
-                fail(404, "Withdrawal not found.")
-            if wd["status"] != "pending":
-                fail(409, f"This withdrawal is already {wd['status']}.")
+            wd = await _lock_pending_withdrawal(conn, wdId)
             if body.action == "paid":
+                if await withdrawal_needs_clear(wd):
+                    fail(409, f"₹{rupees(wd['amount']):,.2f} needs a second admin's yes before you pay. "
+                              "Use 'Ask a second admin' first.", "SecondAdmin")
                 await cpo.execute(
                     "UPDATE withdrawals SET status = 'paid', utr = $2, admin_remark = $3, reviewed_by = $4, "
                     "reviewed_at = now() WHERE id = $1", wdId, body.utr, body.remark, admin["id"], conn=conn)
@@ -370,6 +417,11 @@ async def review_withdrawal(wdId: int, body: WithdrawReviewModel, admin=Depends(
                     "reviewed_at = now() WHERE id = $1", wdId, body.remark, admin["id"], conn=conn)
                 await wallet_move(conn, wd["user_id"], "income", wd["amount"], "withdrawal_refund", f"wdref:{wdId}",
                                   {"withdrawal_id": wdId, "reason": body.remark})
+                # A waiting "clear it" approval has nothing left to clear.
+                await cpo.execute(
+                    "UPDATE admin_approvals SET status = 'cancelled', remark = 'The withdrawal was rejected.', "
+                    "decided_at = now() WHERE action = 'withdrawal_clear' AND target = $1 AND status = 'pending'",
+                    str(wdId), conn=conn)
             await audit(conn, admin["id"], f"withdrawal_{body.action}", str(wdId), {"utr": body.utr, "remark": body.remark})
     except asyncpg.UniqueViolationError:
         fail(409, "This UTR is already used for another withdrawal.")

@@ -1,6 +1,6 @@
 import re
 
-from adminApproval import cancel_pending
+from adminApproval import TWO_ADMINS_NEEDED, active_admins, cancel_pending
 from base import *
 from models import responses as R
 from models.model import IFSC_RE, UPI_RE, SettingModel
@@ -8,7 +8,7 @@ from models.model import IFSC_RE, UPI_RE, SettingModel
 cmpApi = APIRouter()
 
 # Vinay, 14 Oct 2026. Changes apply only to new income; nothing already paid changes.
-EDITABLE_SETTINGS = {"level_income", "cut_percent", "min_withdraw", "p2p", "video", "shop",
+EDITABLE_SETTINGS = {"level_income", "cut_percent", "min_withdraw", "withdraw_multiple", "p2p", "video", "shop",
                      "product_cost_percent", "super3", "activation_amount", "product_wallet_on_activation",
                      "two_admin_threshold", "ranks", "shop_sales_in_profit", "gullak"}
 # Locked once the first member is activated (PIN price, turnover and the ₹987 split depend on them).
@@ -35,6 +35,7 @@ async def public_config():
         "activation_amount": rupees(s["activation_amount"]), "pin_price": rupees(s["activation_amount"]),
         "product_wallet_on_activation": rupees(s["product_wallet_on_activation"]),
         "min_withdraw": rupees(s["min_withdraw"]),
+        "withdraw_multiple": rupees(s["withdraw_multiple"]),
         "cut_percent": s["cut_percent"],
         "p2p": {"fee_percent": p2p["fee_percent"], "min": rupees(p2p["min"]), "max": rupees(p2p["max"]),
                 "daily_max": rupees(p2p["daily_max"]), "enabled": p2p["enabled"], "up_levels": p2p["up_levels"],
@@ -184,7 +185,9 @@ def _check_rules(key: str, value: Any):
     if key == "gullak" and not 1 <= value["min_months"] <= 60:
         fail(400, "Gullak: interest after 1 to 60 months.")
     if key == "gullak" and value["opening_charge"] != 10000:
-        fail(400, "Gullak price is fixed in the plan: ₹100 (₹50 sponsor + ₹50 autopool).")
+        fail(400, "Gullak price is fixed in the plan: ₹100 (₹40 sponsor + ₹50 autopool + ₹10 company).")
+    if key == "gullak" and value["min_deposit"] < 100:
+        fail(400, "Gullak: the minimum deposit must be at least ₹1.")
     if key == "ranks":
         needs = [value["need"][r] for r in RANK_NAMES]
         if any(n < 1 for n in needs) or needs[1:] != sorted(needs[1:]):
@@ -195,6 +198,8 @@ def _check_rules(key: str, value: Any):
             fail(400, "Team line rule must be from 1% to 100%.")
         if not 1 <= value["distributor_months"] <= 120:
             fail(400, "Distributor royalty months must be from 1 to 120.")
+    if key == "withdraw_multiple" and not (isinstance(value, int) and value >= 100 and value % 100 == 0):
+        fail(400, "Withdraw: the multiple must be whole rupees, at least ₹1 (e.g. ₹100).")
     if key == "activation_amount" and value <= 0:
         fail(400, "Activation amount must be more than 0.")
 
@@ -216,6 +221,8 @@ async def update_setting(body: SettingModel, admin=Depends(tokenRequired(["ADMIN
             value = 0  # null = OFF, stored as 0
         value = _check_shape(body.key, value, default)
         _check_rules(body.key, value)
+        if body.key == "two_admin_threshold" and value and await active_admins(conn) < 2:
+            fail(400, TWO_ADMINS_NEEDED)
 
         locks = await _locks(conn)
         if body.key in locks:

@@ -1,4 +1,4 @@
-"""Gullak (SRS 6; Vinay 15 Oct, changed 4 Dec): ₹100 by UTR (gullakEngine: ₹50 sponsor + ₹50 autopool), then savings.
+"""Gullak (SRS 6; Vinay 15 Oct, changed 4 Dec): ₹100 by UTR (gullakEngine: ₹40 sponsor + ₹50 autopool + ₹10 company), then savings.
 
 - Bought once, by an active or inactive member: payment request purpose 'gullak', the admin approves.
 - Deposit any amount of your own earnings from the Income Wallet; the charge is the setting deposit_charge_percent
@@ -99,6 +99,7 @@ async def my_gullak(user=Depends(tokenRequired())):
                   "cut_percent": GULLAK_CUT},
         "opening_charge": rupees(s["opening_charge"]), "deposit_charge_percent": s["deposit_charge_percent"],
         "interest_percent": s["interest_percent"], "min_months": s["min_months"],
+        "min_deposit": rupees(s["min_deposit"]),
         "balance": rupees(sum(d["amount"] for d in active)),
         "interest_if_all_withdrawn_today": rupees(sum(interest_on(d, today)[0] for d in active)),
         "deposits": [_deposit_out(d, today) for d in deps]}})

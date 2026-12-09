@@ -18,6 +18,14 @@ async def needs_second_admin(amount: int) -> bool:
     return int(threshold) > 0 and amount >= int(threshold)
 
 
+TWO_ADMINS_NEEDED = ("2-admin approval needs at least 2 active admins, or big actions would wait for ever. "
+                     "Add another admin first, or turn 2-admin approval off in Settings.")
+
+
+async def active_admins(conn=None) -> int:
+    return await cpo.fetch_val("SELECT count(*) FROM users WHERE role = 'ADMIN' AND status = 'active'", conn=conn)
+
+
 CANCEL_REMARK = "2-admin approval was switched off. Nothing was done; do it again from its own screen."
 
 

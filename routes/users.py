@@ -1,9 +1,12 @@
 import asyncpg
+from fastapi import BackgroundTasks
 
 from base import *
 from typing import Union
 
 from botGuard import check_pow, make_challenge
+from common.mailSender import send_alert_mail
+import alarms
 
 from models import responses as R
 from models.model import (
@@ -25,6 +28,57 @@ LOGIN_MAX_FAILS = 5
 LOGIN_LOCK_SECONDS = 15 * 60
 BANK_HOLD_HOURS = 24
 ROOT_SPONSOR_CODE = "TW1000000"
+DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9-]{16,64}$")
+NEW_DEVICE_MAILS_A_DAY = 3   # per admin / doctor: never floods one inbox
+
+
+def _when() -> str:
+    return f"{datetime.now(IST):%d %b %Y, %I:%M %p} IST"
+
+
+def device_label(ua: str) -> str:
+    """'Android · Chrome' from the User-Agent, for the member's mail (no exact model, no IP)."""
+    os_name = next((n for k, n in (("Android", "Android"), ("iPhone", "iPhone"), ("iPad", "iPad"),
+                                   ("Windows", "Windows"), ("Macintosh", "Mac"), ("CrOS", "Chromebook"),
+                                   ("Linux", "Linux")) if k in ua), "Unknown device")
+    browser = next((n for k, n in (("SamsungBrowser", "Samsung Internet"), ("Edg", "Edge"), ("OPR", "Opera"),
+                                   ("Firefox", "Firefox"), ("FxiOS", "Firefox"), ("CriOS", "Chrome"),
+                                   ("Chrome", "Chrome"), ("Safari", "Safari")) if k in ua), "")
+    return f"{os_name} · {browser}" if browser else os_name
+
+
+async def note_device(request: Request, user: Dict) -> bool:
+    """Records the phone / browser of an ADMIN / DOCTOR login (after the OTP). True = a NEW one for someone who had
+    logged in before (bhaiya 7 Dec, security #4; Vinay 8 Dec: members get no new-phone mail and no OTP). The app sends a random X-Device-Id kept on the phone; an old app without it is
+    known by its User-Agent."""
+    raw = request.headers.get("X-Device-Id", "")
+    ua = request.headers.get("User-Agent", "")[:300]
+    if not DEVICE_ID_RE.match(raw):
+        raw = f"ua:{ua}"
+    device = hashlib.sha256(raw.encode()).hexdigest()[:32]
+    row = await cpo.fetch_one(
+        "WITH had AS (SELECT EXISTS (SELECT 1 FROM login_devices WHERE user_id = $1) AS v) "
+        "INSERT INTO login_devices (user_id, device, label) VALUES ($1, $2, $3) "
+        "ON CONFLICT (user_id, device) DO UPDATE SET last_seen = now(), label = EXCLUDED.label "
+        "RETURNING (xmax = 0) AS inserted, (SELECT v FROM had) AS had_any",
+        user["id"], device, device_label(ua))
+    return bool(row["inserted"] and row["had_any"])
+
+
+async def _login_alert(request: Request, user: Dict, tasks: BackgroundTasks):
+    if not await note_device(request, user):
+        return
+    key = f"newdevice:{user['id']}:{today_ist()}"
+    n = await redis_client.incr(key)
+    await redis_client.expire(key, 2 * 86400)
+    if n > NEW_DEVICE_MAILS_A_DAY:
+        return
+    tasks.add_task(send_alert_mail, user["email"], user["full_name"], "New login to your Treeway ID", [
+        f"Your ID {user['user_code']} was just opened on a new phone or browser "
+        f"({device_label(request.headers.get('User-Agent', ''))}) on {_when()}.",
+        "If this was you, you do not need to do anything.",
+        "If this was not you: change your password now (Profile → Change password) and tap \"Log out from all "
+        "devices\". Then call Treeway support."])
 
 
 async def _find_by_login(login_id: str) -> Optional[Dict]:
@@ -167,8 +221,9 @@ async def login(body: LoginModel):
 
     user = await _find_by_login(body.login_id)
     if not await verify_password_async(body.password, user["password_hash"] if user else None):
-        await redis_client.incr(lock_key)
+        fails = await redis_client.incr(lock_key)
         await redis_client.expire(lock_key, LOGIN_LOCK_SECONDS)
+        await alarms.login_failed(body.login_id, user, fails, LOGIN_MAX_FAILS)
         fail(401, "Wrong ID or password.")
     if user["status"] in ("blocked", "removed"):
         fail(403, "This ID is blocked. Please contact support.", "Blocked")
@@ -187,7 +242,7 @@ async def login(body: LoginModel):
 
 
 @userApi.post("/users/login/otp", response_model=R.Envelope[R.LoginToken])
-async def login_otp(body: LoginOtpModel):
+async def login_otp(body: LoginOtpModel, request: Request, tasks: BackgroundTasks):
     """Second step of the admin / doctor login."""
     ticket = await redis_client.get(f"adminlogin:{body.login_ticket}")
     if not ticket:
@@ -198,6 +253,7 @@ async def login_otp(body: LoginOtpModel):
     user = await cpo.fetch_one("SELECT * FROM users WHERE id = $1", int(user_id))
     if user["status"] in ("blocked", "removed"):
         fail(403, "This ID is blocked. Please contact support.", "Blocked")
+    await _login_alert(request, user, tasks)
     return respond({"msg": "Logged in.", "status": 200,
                     "data": {"token": create_token(user), "user": _public_user(user)}})
 
@@ -324,16 +380,29 @@ async def update_profile(body: ProfileModel, user=Depends(tokenRequired(allowDoc
     return respond({"msg": "Profile updated.", "status": 200})
 
 
+async def _change_alert(tasks: BackgroundTasks, user_id: int, subject: str, lines: list):
+    u = await cpo.fetch_one("SELECT user_code, full_name, email FROM users WHERE id = $1", user_id)
+    tasks.add_task(send_alert_mail, u["email"], u["full_name"], subject, [
+        lines[0].replace("{code}", u["user_code"]), *lines[1:],
+        f"Withdrawals stay paused for {BANK_HOLD_HOURS} hours, for your safety.",
+        "If you did not do this, change your password now and call Treeway support at once."])
+
+
 @userApi.post("/users/bank-detail/otp", response_model=R.Envelope[R.MaskedEmail])
 async def bank_detail_otp(user=Depends(tokenRequired())):
     return await _send_change_otp("bank", user["id"])
 
 
 @userApi.put("/users/bank-detail", response_model=R.Envelope[R.NoData])
-async def bank_detail(body: BankModel, user=Depends(tokenRequired())):
-    """Needs an email OTP, and stops withdrawals for 24 hours (safety if a password is stolen)."""
+async def bank_detail(body: BankModel, tasks: BackgroundTasks, user=Depends(tokenRequired())):
+    """Needs an email OTP, and stops withdrawals for 24 hours (safety if a password is stolen). The member gets a
+    mail (bhaiya 7 Dec, security #4)."""
     await check_otp("bank", user["id"], body.otp)
     await cpo.updating("users", {"id": user["id"]}, {**body.model_dump(exclude={"otp"}), "bank_updated_at": now_utc()})
+    await _change_alert(tasks, user["id"], "Your Treeway bank details were changed", [
+        "The bank account for withdrawals on your ID {code} was changed to account "
+        f"{mask_account(body.bank_account)} "
+        f"(IFSC {body.bank_ifsc}) on {_when()}."])
     return respond({"msg": f"Bank details saved. Withdrawals open after {BANK_HOLD_HOURS} hours.", "status": 200})
 
 
@@ -343,7 +412,7 @@ async def upi_detail_otp(user=Depends(tokenRequired())):
 
 
 @userApi.put("/users/upi-detail", response_model=R.Envelope[R.NoData])
-async def upi_detail(request: Request, user=Depends(tokenRequired())):
+async def upi_detail(request: Request, tasks: BackgroundTasks, user=Depends(tokenRequired())):
     """UPI ID and / or QR picture for withdrawals (Vinay, 4 Dec). Multipart: upi_id, pan (if none saved), otp, qr,
     qr_remove=1. Needs an email OTP; like the bank, withdrawals pause 24 hours after it (bhaiya 7 Dec). Both empty =
     UPI removed.
@@ -362,6 +431,11 @@ async def upi_detail(request: Request, user=Depends(tokenRequired())):
                           "WHERE id = $1",
                           user["id"], data["upi_id"] or None, new_qr, data["pan"], conn=conn)
     msg = "UPI details saved." if data["upi_id"] or new_qr else "UPI details removed."
+    what = (f"changed to UPI ID {data['upi_id']}" if data["upi_id"] else "changed") if data["upi_id"] or new_qr \
+        else "removed"
+    await _change_alert(tasks, user["id"], "Your Treeway UPI details were changed", [
+        "The UPI details for withdrawals on your ID {code} were " + f"{what} on {_when()}."
+        + (" A new QR picture was saved." if qr else "")])
     return respond({"msg": msg, "status": 200})
 
 

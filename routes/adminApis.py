@@ -1,12 +1,12 @@
 import asyncpg
 
-from adminApproval import lock_pending
+from adminApproval import TWO_ADMINS_NEEDED, active_admins, lock_pending
 from base import *
 from models import responses as R
 from models.model import AdminCreateModel, MemberStatusModel, ReviewModel
 from routes.pinApis import do_issue_pins
 from routes.reverseApis import do_reverse
-from routes.walletApis import approve_payment, do_admin_debit, lock_pending_payment
+from routes.walletApis import approve_payment, do_admin_debit, do_clear_withdrawal, lock_pending_payment
 
 adminApi = APIRouter()
 
@@ -40,6 +40,9 @@ async def _run(conn, ap: Dict, admin: Dict) -> tuple[str, Dict]:
     if ap["action"] == "pins_issue":
         codes = await do_issue_pins(conn, p["user_code"], p["qty"], p["remark"], admin["id"], by)
         return f"{p['qty']} PIN(s) issued.", {"codes": codes}
+    if ap["action"] == "withdrawal_clear":
+        await do_clear_withdrawal(conn, p["wd_id"], admin["id"], by)
+        return "Cleared. The withdrawal can be paid now.", {}
     if ap["action"] == "reverse_entry":
         return "Reverse entry done.", await do_reverse(conn, p["ledger_id"], p["reason"], admin["id"], by)
     raise RuntimeError(f"Unknown approval action {ap['action']}")
@@ -117,6 +120,9 @@ async def admin_account_status(adminCode: str, body: MemberStatusModel, admin=De
             fail(400, "This admin is already blocked.")
         if body.action == "unblock" and u["status"] != "blocked":
             fail(400, "This admin is not blocked.")
+        if body.action == "block" and (await get_settings()).get("two_admin_threshold") \
+                and await active_admins(conn) <= 2:
+            fail(400, TWO_ADMINS_NEEDED)
         await cpo.execute("UPDATE users SET status = $2, token_version = token_version + 1 WHERE id = $1",
                           u["id"], "blocked" if body.action == "block" else "active", conn=conn)
         await audit(conn, admin["id"], f"admin_{body.action}", code, {"remark": body.remark})

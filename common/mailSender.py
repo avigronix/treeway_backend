@@ -4,11 +4,13 @@ import os
 import re
 import smtplib
 from email.message import EmailMessage
+from datetime import datetime, timedelta, timezone
 from email.utils import formataddr, formatdate, make_msgid
 
 from fastapi import HTTPException
 
 from common.mailFormat import notice_mail, otp_mail, otp_subject
+from config.redisClient import redis_client
 
 logger = logging.getLogger("treeway.mail")
 
@@ -77,9 +79,31 @@ def _send(to: str, subject: str, text: str, html: str):
         server.send_message(msg)
 
 
+def _count_key() -> str:
+    """Mails sent today (IST day; Gmail's own limit resets once a day)."""
+    return f"mail:sent:{datetime.now(timezone(timedelta(hours=5, minutes=30))):%Y-%m-%d}"
+
+
+async def sent_today() -> int:
+    return int(await redis_client.get(_count_key()) or 0)
+
+
 async def send_mail(to: str, subject: str, text: str, html: str):
-    """SMTP is slow and blocking, so it runs in a thread and never stops other requests."""
+    """SMTP is slow and blocking, so it runs in a thread and never stops other requests. Every real mail is
+    counted for the day (OTPs too), so alert mails can stop before Gmail's daily limit."""
     await asyncio.to_thread(_send, to, subject, text, html)
+    try:
+        key = _count_key()
+        await redis_client.incr(key)
+        await redis_client.expire(key, 2 * 86400)
+    except Exception:  # noqa: BLE001  (the mail itself went; a count error must not fail the action)
+        logger.exception("mail count failed")
+
+
+def alert_mail_cap() -> int:
+    """Alert mails (new login, bank / UPI change) stop for the day once this many mails of ANY kind were sent,
+    so OTP mails always have room in the Gmail daily limit (about 500; bhaiya 7 Dec: same Gmail, with a cap)."""
+    return int(os.environ.get("ALERT_MAIL_DAILY_CAP", 300))
 
 
 def _console(to: str, what: str):
@@ -118,6 +142,14 @@ async def send_mail_or_fail(to: str, name: str, subject: str, lines: list[str], 
     except Exception as e:  # noqa: BLE001
         logger.error("Mail to %s failed: %s", to, _safe(e))
         raise HTTPException(503, {"error": "Mail", "msg": "Could not send the email. Please try again."})
+
+
+async def send_alert_mail(to: str, name: str, subject: str, lines: list[str]) -> bool:
+    """A security alert to the member. Skipped (logged) after the daily cap; never stops the action."""
+    if to and real_mail_allowed(to) and await sent_today() >= alert_mail_cap():
+        logger.warning("Alert mail to %s skipped: daily mail cap %s reached (%s)", to, alert_mail_cap(), subject)
+        return False
+    return await send_notice_mail(to, name, subject, lines)
 
 
 async def send_notice_mail(to: str, name: str, subject: str, lines: list[str], link: str = "") -> bool:

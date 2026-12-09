@@ -300,6 +300,15 @@ class AdminWithdrawal(Out):
     full_name: str
     mobile: str
     reviewed_by_name: Optional[str] = Field(description="Admin who marked it paid or rejected")
+    cleared_by: Optional[int]
+    cleared_at: Optional[datetime]
+    cleared_by_name: Optional[str] = Field(description="Second admin who said yes to a big withdrawal")
+    needs_second_admin: bool = Field(description="Pending, big (2-admin approval on) and not cleared yet: "
+                                                 "cannot be paid until a second admin says yes")
+    waiting_second_admin: bool = Field(description="An 'Ask a second admin' is waiting")
+    approval_id: Optional[int] = Field(description="The waiting approval: decide it with /admin/approvals/{id}/decide")
+    asked_by_name: Optional[str] = Field(description="Admin who asked for the second yes")
+    i_can_clear: bool = Field(description="A waiting ask from ANOTHER admin: I can say yes / no")
 
 
 class P2PLimits(Out):
@@ -655,6 +664,7 @@ class AdminQueue(Out):
     doctor_requests_waiting: int
     doctor_requests_overdue: int
     contact_messages_new: int
+    approvals_for_me: int = Field(description="2-admin approvals waiting that THIS admin can decide (asked by another)")
     oldest_withdrawal: Optional[datetime]
     payment_requests_by_purpose: Dict[str, int] = Field(description="activation, fund, pins, gullak")
     video_days_missing: List[MissingVideoDay]
@@ -985,6 +995,7 @@ class PublicConfig(Out):
     pin_price: float
     product_wallet_on_activation: float
     min_withdraw: float
+    withdraw_multiple: float
     cut_percent: Dict[str, float]
     p2p: PublicP2P
     video: PublicVideo
@@ -1008,7 +1019,7 @@ class AdminSettings(Out):
 # ================================================================ admin
 class Approval(Out):
     id: int
-    action: Literal["payment_approve", "wallet_debit", "pins_issue", "reverse_entry"]
+    action: Literal["payment_approve", "wallet_debit", "pins_issue", "reverse_entry", "withdrawal_clear"]
     target: str
     amount: float
     payload: Dict[str, Any]
@@ -1872,6 +1883,7 @@ class GullakView(Out):
     deposit_charge_percent: float
     interest_percent: float
     min_months: int
+    min_deposit: float = Field(description="Smallest deposit in ₹ (setting; ₹21 since 7 Dec)")
     balance: float
     interest_if_all_withdrawn_today: float
     deposits: List[GullakDeposit]

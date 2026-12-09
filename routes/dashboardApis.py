@@ -74,7 +74,8 @@ async def admin_dashboard(admin=Depends(tokenRequired(["ADMIN"]))):
         "(SELECT count(*) FROM doctor_requests WHERE status = 'waiting' AND created_at < now() - interval '24 hours') "
         "AS doctor_requests_overdue, "
         "(SELECT count(*) FROM contact_messages WHERE status = 'new') AS contact_messages_new, "
-        "(SELECT min(created_at) FROM withdrawals WHERE status = 'pending') AS oldest_withdrawal")
+        "(SELECT count(*) FROM admin_approvals WHERE status = 'pending' AND requested_by <> $1) AS approvals_for_me, "
+        "(SELECT min(created_at) FROM withdrawals WHERE status = 'pending') AS oldest_withdrawal", admin["id"])
     by_purpose = {r["purpose"]: r["n"] for r in await cpo.fetch_all(
         "SELECT purpose, count(*) AS n FROM payment_requests WHERE status = 'pending' GROUP BY purpose")}
     queue["payment_requests_by_purpose"] = {p: by_purpose.get(p, 0) for p in ("activation", "fund", "pins", "gullak")}
