@@ -14,17 +14,25 @@ MEMBER_LEDGER_COLS = "id, wallet, type, amount, balance_after, gross, tds, servi
 
 
 # ================================================================ balances + history
+TODAY_INCOME_TYPES = INCOME_TYPES + ("gullak_interest",)
+MONEY_BACK_TYPES = ("gullak_withdraw", "shop_refund", "withdrawal_refund")
+
 @walletApi.get("/wallet/summary", response_model=R.Envelope[R.WalletSummary])
 async def wallet_summary(user=Depends(tokenRequired())):
     w = await cpo.fetch_one("SELECT income, fund, product, total_earned, total_withdrawn FROM wallets WHERE user_id = $1",
                             user["id"])
-    today = await cpo.fetch_val(
-        "SELECT coalesce(sum(amount), 0) FROM wallet_ledger WHERE user_id = $1 AND wallet = 'income' AND amount > 0 "
-        "AND visible_to_user AND type NOT IN ('p2p_in', 'withdrawal_refund') AND created_at >= $2",
-        user["id"], datetime.combine(today_ist(), datetime.min.time(), IST))
+    # Today's income = only money earned today (bhaiya 14 Dec, audit L1). The member's own money coming back
+    # (Gullak taken out, shop / withdrawal refund) is shown apart as "Money back today", never as income.
+    t = await cpo.fetch_one(
+        "SELECT coalesce(sum(amount) FILTER (WHERE type = ANY($3::text[])), 0)::bigint AS income, "
+        "coalesce(sum(amount) FILTER (WHERE type = ANY($4::text[])), 0)::bigint AS back "
+        "FROM wallet_ledger WHERE user_id = $1 AND wallet = 'income' AND amount > 0 AND visible_to_user "
+        "AND created_at >= $2",
+        user["id"], datetime.combine(today_ist(), datetime.min.time(), IST), list(TODAY_INCOME_TYPES),
+        list(MONEY_BACK_TYPES))
     pins = await cpo.count("pins", {"owner_id": user["id"], "status": "ready"})
     data = {k: rupees(v) for k, v in w.items()}
-    data.update({"today_income": rupees(today), "ready_pins": pins})
+    data.update({"today_income": rupees(t["income"]), "today_back": rupees(t["back"]), "ready_pins": pins})
     return respond({"msg": "", "status": 200, "data": data})
 
 
@@ -333,7 +341,8 @@ async def my_withdrawals(cursor: Optional[str] = Query(None, max_length=200), pa
 async def admin_withdrawals(status: str = "pending", search: Optional[str] = Query(None, max_length=40), cursor: Optional[str] = Query(None, max_length=200), 
                             page: int = 1, limit: int = 20, user=Depends(tokenRequired(["ADMIN"]))):
     # reviewed_by_name: which admin paid / rejected it stays on record (Vinay, 15 Oct).
-    sql = ("SELECT w.*, u.user_code, u.full_name, u.mobile, r.full_name AS reviewed_by_name, "
+    sql = ("SELECT w.*, u.user_code, u.full_name, u.mobile, u.status AS member_status, "
+           "r.full_name AS reviewed_by_name, "
            "c.full_name AS cleared_by_name, ap.id AS approval_id, ap.id IS NOT NULL AS waiting_second_admin, "
            "q.full_name AS asked_by_name, coalesce(ap.requested_by <> $2, false) AS i_can_clear, w.id AS _k "
            "FROM withdrawals w JOIN users u ON u.id = w.user_id LEFT JOIN users r ON r.id = w.reviewed_by "
@@ -403,6 +412,14 @@ async def review_withdrawal(wdId: int, body: WithdrawReviewModel, admin=Depends(
         async with cpo.transaction() as conn:
             wd = await _lock_pending_withdrawal(conn, wdId)
             if body.action == "paid":
+                # Blocked / removed member: the money stays on hold (bhaiya 14 Dec, audit M1). FOR SHARE waits for
+                # a block that is being saved at this moment, so a pay and a block never cross.
+                member = await cpo.fetch_val("SELECT status FROM users WHERE id = $1 FOR SHARE", wd["user_id"],
+                                             conn=conn)
+                if member in ("blocked", "removed"):
+                    fail(409, f"This member is {member}. The withdrawal stays on hold until the member is "
+                              "unblocked. You can still reject it (the money goes back to their wallet).",
+                         "MemberBlocked")
                 if await withdrawal_needs_clear(wd):
                     fail(409, f"₹{rupees(wd['amount']):,.2f} needs a second admin's yes before you pay. "
                               "Use 'Ask a second admin' first.", "SecondAdmin")

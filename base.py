@@ -162,7 +162,10 @@ HISTORY_GROUPS = {
 
 
 # ================================================================ passwords
-_ph = PasswordHasher()
+# argon2id at the OWASP settings (19 MiB, 2 rounds, 1 thread; Vinay 9 Dec, was the library default 64 MiB / 3 / 4):
+# about half the time and a third of the RAM per login, so an event-day login rush moves faster. Old hashes keep
+# their own settings inside them and still verify; a correct login moves them (upgrade_password_hash).
+_ph = PasswordHasher(time_cost=2, memory_cost=19 * 1024, parallelism=1)
 
 
 def hash_password(password: str) -> str:
@@ -176,7 +179,7 @@ def verify_password(password: str, password_hash: str) -> bool:
         return False
 
 
-# argon2 takes ~50 ms of CPU and 64 MB of RAM per call. Run it in a thread so the server keeps answering
+# argon2 takes ~30 ms of CPU and 19 MB of RAM per call (old hashes: ~65 ms, 64 MB). Run it in a thread so the server keeps answering
 # other requests, and at most 4 at a time per process so a login rush cannot eat the server's memory.
 _hash_slots = asyncio.Semaphore(4)
 _DUMMY_HASH = _ph.hash("not-a-real-password")
@@ -192,6 +195,20 @@ async def verify_password_async(password: str, password_hash: Optional[str]) -> 
     async with _hash_slots:
         ok = await asyncio.to_thread(verify_password, password, password_hash or _DUMMY_HASH)
     return ok and password_hash is not None
+
+
+async def upgrade_password_hash(user_id: int, password: str, old_hash: str):
+    """After a correct login: an old-settings hash is saved again at the current settings. Only if the hash is still
+    the one just checked (a password changed meanwhile wins). token_version is not touched: nobody is logged out.
+    Never stops the login (it simply tries again on the next one)."""
+    try:
+        if not _ph.check_needs_rehash(old_hash):
+            return
+        new_hash = await hash_password_async(password)
+        await cpo.execute("UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2",
+                          user_id, old_hash, new_hash)
+    except Exception:  # noqa: BLE001
+        logger.exception("password hash upgrade failed for user %s", user_id)
 
 
 # ================================================================ settings

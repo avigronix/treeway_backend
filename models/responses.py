@@ -165,7 +165,8 @@ class WalletSummary(Out):
     product: float
     total_earned: float
     total_withdrawn: float
-    today_income: float
+    today_income: float = Field(description="Earned today (income types + Gullak interest); own money back is not here")
+    today_back: float = Field(description="Own money back today: Gullak taken out, shop refund, withdrawal refund")
     ready_pins: int
 
 
@@ -299,6 +300,8 @@ class AdminWithdrawal(Out):
     user_code: str
     full_name: str
     mobile: str
+    member_status: Literal["inactive", "active", "blocked", "removed"] = Field(
+        description="Blocked / removed: on hold, cannot be marked paid (bhaiya 14 Dec)")
     reviewed_by_name: Optional[str] = Field(description="Admin who marked it paid or rejected")
     cleared_by: Optional[int]
     cleared_at: Optional[datetime]

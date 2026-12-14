@@ -5,7 +5,7 @@ from base import *
 from typing import Union
 
 from botGuard import check_pow, make_challenge
-from common.mailSender import send_alert_mail
+from common.mailSender import send_alert_mail, send_welcome_mail
 import alarms
 
 from models import responses as R
@@ -158,9 +158,10 @@ async def _signup_done(user_id: int) -> JSONResponse:
 
 
 @userApi.post("/users/register", response_model=R.Envelope[R.SignupDone], status_code=201)
-async def register(body: RegisterModel):
+async def register(body: RegisterModel, tasks: BackgroundTasks):
     """Free sign-up (SRS 2: the ID is made as soon as the form is sent; no email OTP, Vinay 20 Oct). Makes the
-    inactive ID and logs the member in. The same form again (double tap, lost answer) gives the same ID back."""
+    inactive ID and logs the member in. The same form again (double tap, lost answer) gives the same ID back.
+    Only a NEW ID gets the welcome mail (bhaiya 13 Dec), after the answer, so a slow or failed mail never stops it."""
     await hit_limit(f"register:{body.mobile}", 5, 600)   # per mobile: 5 tries in 10 minutes
     await check_pow(body.pow_challenge, body.pow_nonce, body.website)
     sponsor = await _sponsor_ok(body.sponsor_code)
@@ -178,6 +179,9 @@ async def register(body: RegisterModel):
         if not again:
             raise
         user_id = again
+    else:
+        code = await cpo.fetch_val("SELECT user_code FROM users WHERE id = $1", user_id)
+        tasks.add_task(send_welcome_mail, body.email, body.full_name, code, body.mobile, body.password)
     return await _signup_done(user_id)
 
 
@@ -229,6 +233,7 @@ async def login(body: LoginModel):
         fail(403, "This ID is blocked. Please contact support.", "Blocked")
 
     await redis_client.delete(lock_key)
+    await upgrade_password_hash(user["id"], body.password, user["password_hash"])
     if user["role"] in ("ADMIN", "DOCTOR"):
         # Admins and doctors need a second step: OTP to their email (a stolen password alone is not enough).
         purpose = "admin_login" if user["role"] == "ADMIN" else "doctor_login"

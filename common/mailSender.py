@@ -6,10 +6,11 @@ import smtplib
 from email.message import EmailMessage
 from datetime import datetime, timedelta, timezone
 from email.utils import formataddr, formatdate, make_msgid
+from pathlib import Path
 
 from fastapi import HTTPException
 
-from common.mailFormat import notice_mail, otp_mail, otp_subject
+from common.mailFormat import LOGO_CID, notice_mail, otp_mail, otp_subject, welcome_mail
 from config.redisClient import redis_client
 
 logger = logging.getLogger("treeway.mail")
@@ -49,7 +50,10 @@ def _safe(err: Exception) -> str:
     return text
 
 
-def _send(to: str, subject: str, text: str, html: str):
+LOGO_PNG = Path(__file__).parent / "assets" / "mail-logo.png"
+
+
+def _send(to: str, subject: str, text: str, html: str, images: dict | None = None):
     host, user = os.environ.get("SMTP_HOST"), os.environ.get("SMTP_USER", "")
     sender = os.environ.get("MAIL_FROM") or user
     msg = EmailMessage()
@@ -65,6 +69,8 @@ def _send(to: str, subject: str, text: str, html: str):
         msg["Reply-To"] = os.environ["MAIL_REPLY_TO"]
     msg.set_content(text)
     msg.add_alternative(html, subtype="html")
+    for cid, png in (images or {}).items():   # shown inside the mail (cid:), so no outside image to load
+        msg.get_payload()[1].add_related(png, "image", "png", cid=f"<{cid}>", disposition="inline")
     port = int(os.environ.get("SMTP_PORT", 587))
     # 465 = SSL from the first byte (e.g. Hostinger); 587 / 25 = plain, then STARTTLS. Using STARTTLS on 465 makes
     # the server close the connection ("Connection unexpectedly closed", 4 Dec).
@@ -88,10 +94,10 @@ async def sent_today() -> int:
     return int(await redis_client.get(_count_key()) or 0)
 
 
-async def send_mail(to: str, subject: str, text: str, html: str):
+async def send_mail(to: str, subject: str, text: str, html: str, images: dict | None = None):
     """SMTP is slow and blocking, so it runs in a thread and never stops other requests. Every real mail is
     counted for the day (OTPs too), so alert mails can stop before Gmail's daily limit."""
-    await asyncio.to_thread(_send, to, subject, text, html)
+    await asyncio.to_thread(_send, to, subject, text, html, images)
     try:
         key = _count_key()
         await redis_client.incr(key)
@@ -150,6 +156,33 @@ async def send_alert_mail(to: str, name: str, subject: str, lines: list[str]) ->
         logger.warning("Alert mail to %s skipped: daily mail cap %s reached (%s)", to, alert_mail_cap(), subject)
         return False
     return await send_notice_mail(to, name, subject, lines)
+
+
+WELCOME_SUBJECT = "Welcome to TREEWAY AYURVEDA"
+
+
+async def send_welcome_mail(to: str, name: str, user_code: str, mobile: str, password: str) -> bool:
+    """The joining mail with ID, password, mobile and email (bhaiya 13 Dec). Sent once, only when a NEW ID is made.
+    Same daily cap as the alerts, so OTPs always have room. The password is never written to a log or the console."""
+    if not to:
+        return False
+    if not real_mail_allowed(to):
+        if _is_dev():
+            _console(to, f"{WELCOME_SUBJECT}: ID {user_code}, mobile {mobile} (password not shown)")
+        else:
+            logger.error("SMTP_HOST is not set in production, welcome mail not sent")
+        return False
+    if await sent_today() >= alert_mail_cap():
+        logger.warning("Welcome mail to %s skipped: daily mail cap %s reached", to, alert_mail_cap())
+        return False
+    login = os.environ.get("FRONTEND_URL", "")
+    text, html = welcome_mail(name, user_code, password, mobile, to, f"{login}/login" if login else "")
+    try:
+        await send_mail(to, WELCOME_SUBJECT, text, html, {LOGO_CID: LOGO_PNG.read_bytes()})
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.error("Welcome mail to %s failed: %s", to, _safe(e).replace(password, "***"))
+        return False
 
 
 async def send_notice_mail(to: str, name: str, subject: str, lines: list[str], link: str = "") -> bool:
