@@ -493,8 +493,10 @@ async def team_members(level: Optional[int] = Query(None, ge=1, le=25),
 async def team_page(uid: int, level: Optional[int], status: Optional[str], search: Optional[str],
                     cursor: Optional[str], page: int, limit: int) -> Dict:
     """Also used by the admin's member page (Team tab)."""
+    # Mobile only for a DIRECT (level 1), so the sponsor can call the person who joined by their link; never
+    # for deeper levels (bhaiya 16 Dec).
     sql = ("SELECT m.user_code, m.full_name, m.status, m.direct_count, m.created_at, m.activated_at, u.level, "
-           "m.id AS _k, "
+           "CASE WHEN u.level = 1 THEN m.mobile END AS mobile, m.id AS _k, "
            "s.user_code AS sponsor_code, "
            "coalesce(rs.active_team, 0) AS team_size, "
            f"{PENDING_ACTIVATION} AS payment_pending "

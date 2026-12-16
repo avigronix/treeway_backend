@@ -143,6 +143,7 @@ class TeamMember(Out):
     created_at: datetime
     activated_at: Optional[datetime]
     level: int
+    mobile: Optional[str] = Field(description="Only for a direct (level 1); null for deeper levels (bhaiya 16 Dec)")
     sponsor_code: Optional[str]
     team_size: int = Field(description="Active team at full depth, as of last night (rank job)")
     payment_pending: bool
