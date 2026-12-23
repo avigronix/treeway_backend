@@ -2,10 +2,11 @@ import asyncpg
 from fastapi import BackgroundTasks
 
 from base import *
-from typing import Union
+from typing import Tuple, Union
 
 from botGuard import check_pow, make_challenge
 from common.mailSender import send_alert_mail, send_welcome_mail
+from gullakEngine import UNPAID_DIRECTS_MAX, UNPAID_DIRECTS_SQL, gullak_status, new_plan_on
 import alarms
 
 from models import responses as R
@@ -103,15 +104,46 @@ def _public_user(u: Dict) -> Dict:
 
 
 # ================================================================ sponsor + register
+# ₹100 plan (bhaiya 22-23 Dec): a Gullak holder who is not ₹987-active may sponsor, but may have at most this many
+# directs who have not paid (no Gullak, never ₹987-activated, not removed) at a time. A ₹987-active sponsor: no limit.
+SPONSOR_FULL_MSG = ("This sponsor already has 2 joined members who have not paid. When one of them buys the ₹100 "
+                    "Gullak or activates the ID, the sponsor can add more.")
+
+
+async def _sponsor_check(code: str, conn=None, lock: bool = False) -> Tuple[Optional[Dict], str]:
+    """(sponsor, problem). problem: '' (ok), 'missing', 'inactive', 'full'. sponsor['capped'] = True for a Gullak
+    holder who is not ₹987-active (2 unpaid directs at most). lock=True (inside the sign-up transaction): the
+    sponsor row is locked, so two sign-ups at the same moment are counted one after the other."""
+    sponsor = await cpo.fetch_one("SELECT id, full_name, status, role FROM users WHERE user_code = $1"
+                                  + (" FOR UPDATE" if lock else ""), code, conn=conn)
+    if not sponsor or not _can_sponsor(code, sponsor["role"]):
+        return None, "missing"
+    sponsor = {**dict(sponsor), "capped": False}
+    if sponsor["status"] == "active":
+        return sponsor, ""
+    if sponsor["status"] != "inactive" or sponsor["role"] != "USER" or not await new_plan_on(conn) or \
+            not await cpo.fetch_val("SELECT 1 FROM gullak_accounts WHERE user_id = $1", sponsor["id"], conn=conn):
+        return sponsor, "inactive"
+    sponsor["capped"] = True
+    if await cpo.fetch_val(UNPAID_DIRECTS_SQL, sponsor["id"], conn=conn) >= UNPAID_DIRECTS_MAX:
+        return sponsor, "full"
+    return sponsor, ""
+
+
+async def _inactive_msg() -> str:
+    return ("This sponsor ID is not active yet. Ask them to activate or buy the ₹100 Gullak first."
+            if await new_plan_on() else "This sponsor ID is not active yet. Ask them to activate first.")
+
+
 @userApi.get("/users/{sponsorCode}/validate-sponsor", response_model=R.Envelope[R.SponsorCheck])
 async def validate_sponsor(sponsorCode: str):
     code = sponsorCode.strip().upper()
-    sponsor = await cpo.fetch_one("SELECT full_name, status, role FROM users WHERE user_code = $1", code)
-    if not sponsor or not _can_sponsor(code, sponsor["role"]):
+    sponsor, problem = await _sponsor_check(code)
+    if problem == "missing":
         return respond({"msg": "Sponsor ID not found.", "status": 404,
                         "data": {"sponsor_code": code, "is_valid": False, "sponsor_name": ""}})
-    if sponsor["status"] != "active":
-        return respond({"msg": "This sponsor ID is not active yet. Ask them to activate first.", "status": 400,
+    if problem:
+        return respond({"msg": SPONSOR_FULL_MSG if problem == "full" else await _inactive_msg(), "status": 400,
                         "data": {"sponsor_code": code, "is_valid": False, "sponsor_name": sponsor["full_name"]}})
     return respond({"msg": "", "status": 200,
                     "data": {"sponsor_code": code, "is_valid": True, "sponsor_name": sponsor["full_name"]}})
@@ -127,9 +159,11 @@ async def register_challenge():
 SIGNUP_REPEAT_SECONDS = 30 * 60
 
 
-async def _sponsor_ok(code: str) -> Dict:
-    sponsor = await cpo.fetch_one("SELECT id, status, role FROM users WHERE user_code = $1", code)
-    if not sponsor or sponsor["status"] != "active" or not _can_sponsor(code, sponsor["role"]):
+async def _sponsor_ok(code: str, conn=None, lock: bool = False) -> Dict:
+    sponsor, problem = await _sponsor_check(code, conn, lock)
+    if problem == "full":
+        fail(409, SPONSOR_FULL_MSG, "SponsorFull")
+    if problem:
         fail(400, "Sponsor ID is not valid or not active.")
     return sponsor
 
@@ -173,7 +207,7 @@ async def register(body: RegisterModel, tasks: BackgroundTasks):
     data = body.model_dump(include={"full_name", "mobile", "email", "state", "district"})
     data["password_hash"] = await hash_password_async(body.password)
     try:
-        user_id = await _create_member(data, sponsor["id"])
+        user_id = await _create_member(data, sponsor["id"], body.sponsor_code if sponsor["capped"] else None)
     except HTTPException as e:
         again = await _same_signup_again(body) if e.status_code == 409 else None   # the other tap won a moment ago
         if not again:
@@ -185,13 +219,16 @@ async def register(body: RegisterModel, tasks: BackgroundTasks):
     return await _signup_done(user_id)
 
 
-async def _create_member(data: Dict, sponsor_id: int) -> int:
+async def _create_member(data: Dict, sponsor_id: int, capped_code: Optional[str] = None) -> int:
     """The new inactive member + upline rows + wallets. 409 if the mobile was taken meanwhile (two sign-ups with
-    the same mobile: the first verified wins)."""
+    the same mobile: the first verified wins). capped_code: the sponsor is a Gullak holder with the 2-unpaid limit;
+    it is checked again here with the sponsor locked, so sign-ups at the same moment never pass it together."""
     for _ in range(5):  # retry if the random member ID already exists
         code = new_user_code()
         try:
             async with cpo.transaction() as conn:
+                if capped_code:
+                    sponsor_id = (await _sponsor_ok(capped_code, conn, lock=True))["id"]
                 user_id = await cpo.insertion("users", {
                     "user_code": code, "sponsor_id": sponsor_id, "full_name": data["full_name"],
                     "mobile": data["mobile"], "email": data["email"], "password_hash": data["password_hash"],
@@ -343,8 +380,12 @@ async def me(user=Depends(tokenRequired(allowDoctor=True, beforeNewPassword=True
         "pan": row["pan"], "bank_holder": row["bank_holder"], "bank_account": mask_account(row["bank_account"]),
         "bank_ifsc": row["bank_ifsc"], "bank_branch": row["bank_branch"], "bank_updated_at": row["bank_updated_at"],
         "upi_id": row["upi_id"], "upi_qr": row["upi_qr"], "upi_updated_at": row["upi_updated_at"],
-        "referral_link": f"{os.environ.get('FRONTEND_URL', '')}/join/{row['user_code']}" if row["status"] == "active" else None,
     })
+    gk = await gullak_status(row)
+    # The join link: ₹987-active, or (₹100 plan on) a Gullak holder (bhaiya 23 Dec: the Gullak opens the link).
+    can_refer = row["role"] == "USER" and (row["status"] == "active" or gk["holder"])
+    data["referral_link"] = f"{os.environ.get('FRONTEND_URL', '')}/join/{row['user_code']}" if can_refer else None
+    data["gullak"] = gk
     return respond({"msg": "", "status": 200, "data": data})
 
 
@@ -460,6 +501,9 @@ PENDING_ACTIVATION = ("EXISTS (SELECT 1 FROM payment_requests p WHERE p.user_id 
 
 @userApi.get("/users/team-summary", response_model=R.Envelope[R.TeamSummary])
 async def team_summary(user=Depends(tokenRequired())):
+    """A member who is not ₹987-active sees only their directs and the counts (bhaiya 23 Dec, ₹100 plan)."""
+    only = user["status"] != "active"
+    deep = " AND u.level = 1" if only else ""
     row = await cpo.fetch_one(
         f"""
         SELECT count(*) FILTER (WHERE u.level = 1)                         AS directs,
@@ -469,13 +513,13 @@ async def team_summary(user=Depends(tokenRequired())):
                count(*) FILTER (WHERE m.status = 'inactive')               AS inactive_team,
                count(*) FILTER (WHERE m.status = 'inactive' AND {PENDING_ACTIVATION}) AS payment_waiting
         FROM user_uplines u JOIN users m ON m.id = u.user_id
-        WHERE u.ancestor_id = $1 AND m.status <> 'removed'
+        WHERE u.ancestor_id = $1 AND m.status <> 'removed'{deep}
         """, user["id"])
     levels = await cpo.fetch_all(
         "SELECT u.level, count(*) AS total, count(*) FILTER (WHERE m.status = 'active') AS active "
         "FROM user_uplines u JOIN users m ON m.id = u.user_id "
-        "WHERE u.ancestor_id = $1 AND m.status <> 'removed' GROUP BY u.level ORDER BY u.level", user["id"])
-    return respond({"msg": "", "status": 200, "data": {**row, "levels": levels}})
+        f"WHERE u.ancestor_id = $1 AND m.status <> 'removed'{deep} GROUP BY u.level ORDER BY u.level", user["id"])
+    return respond({"msg": "", "status": 200, "data": {**row, "levels": levels, "only_directs": only}})
 
 
 @userApi.get("/users/team-members", response_model=R.Envelope[R.Page[R.TeamMember]])
@@ -486,6 +530,8 @@ async def team_members(level: Optional[int] = Query(None, ge=1, le=25),
     """No level = all 25 levels (e.g. 'my inactive team' on the PIN screen).
     team_size = that member's active team at full depth, from last night's rank job (a live count per row was
     too slow for big teams: 2 s for a leader with 33,000 people)."""
+    if user["status"] != "active":
+        level = 1   # not ₹987-active: only my directs (bhaiya 23 Dec)
     data = await team_page(user["id"], level, status, search, cursor, page, limit)
     return respond({"msg": "", "status": 200, "data": data})
 
@@ -498,6 +544,7 @@ async def team_page(uid: int, level: Optional[int], status: Optional[str], searc
     sql = ("SELECT m.user_code, m.full_name, m.status, m.direct_count, m.created_at, m.activated_at, u.level, "
            "CASE WHEN u.level = 1 THEN m.mobile END AS mobile, m.id AS _k, "
            "s.user_code AS sponsor_code, "
+           "EXISTS (SELECT 1 FROM gullak_accounts g WHERE g.user_id = m.id) AS has_gullak, "
            "coalesce(rs.active_team, 0) AS team_size, "
            f"{PENDING_ACTIVATION} AS payment_pending "
            "FROM user_uplines u JOIN users m ON m.id = u.user_id LEFT JOIN users s ON s.id = m.sponsor_id "
@@ -519,7 +566,10 @@ async def team_page(uid: int, level: Optional[int], status: Optional[str], searc
 @userApi.get("/users/top-sponsors", response_model=R.Envelope[List[R.TopSponsor]])
 async def top_sponsors(user=Depends(tokenRequired())):
     """Team screen 'Top sponsors · most joins this month' (Vinay, 15 Oct): only people in MY downline
-    (25 levels), top 5 by IDs they got activated this month. Never a company-wide list."""
+    (25 levels), top 5 by IDs they got activated this month. Never a company-wide list. Not ₹987-active: none
+    (only my directs are shown to me, bhaiya 23 Dec)."""
+    if user["status"] != "active":
+        return respond({"msg": "", "status": 200, "data": []})
     rows = await cpo.fetch_all(
         "SELECT s.user_code, s.full_name, count(*) AS joins FROM users j "
         "JOIN user_uplines d ON d.user_id = j.sponsor_id AND d.ancestor_id = $1 "

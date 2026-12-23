@@ -144,7 +144,8 @@ def period_start(period: str) -> datetime:
 
 # Income credited to the Income Wallet after the 11% cut.
 INCOME_TYPES = ("level_income", "direct_bonus", "super3_income", "single_leg", "royalty", "s3_level",
-                "gullak_direct", "autopool_income")   # Gullak (4 Dec): ₹50 from a direct's Gullak, ₹50 from a full spot
+                "gullak_direct", "autopool_income",   # Gullak (4 Dec): from a direct's Gullak, from a full spot
+                "gullak_level")                       # ₹100 plan (23 Dec): levels 2-15 of a Gullak
 RANK_NAMES = ("Distributor", "Silver", "Gold", "Platinum", "Emerald", "Diamond")   # rank 1..6
 # Rank rewards (plan PDF, bhaiya 7 Dec): shown on the Rank screen; given by the company.
 RANK_REWARDS = {"Silver": "Press", "Gold": "Mixer", "Platinum": "Fridge", "Emerald": "Bike", "Diamond": "Car"}
@@ -157,7 +158,7 @@ HISTORY_GROUPS = {
     "product": ("activation_product", "yfi_daily"),
     "shop": ("shop_order", "shop_refund"),
     "gullak": ("gullak_open", "gullak_buy", "gullak_deposit", "gullak_withdraw", "gullak_interest", "gullak_direct",
-               "autopool_income"),
+               "gullak_level", "autopool_income"),
 }
 
 

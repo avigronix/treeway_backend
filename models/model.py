@@ -361,6 +361,10 @@ class GullakBuyModel(Clean):
     wallet: Literal["income", "fund"]
 
 
+class GullakNewPlanModel(Clean):
+    confirm: Literal["START"]   # the admin types START: the ₹100 plan switch is once, never back
+
+
 class GullakDepositModel(Clean):
     amount: float = Field(gt=0, le=10_000_000)
 

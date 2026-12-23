@@ -16,10 +16,11 @@ Money held in Gullaks is members' money: company_ledger 'gullak_held' (kept out 
 from datetime import date
 
 from base import *
-from gullakEngine import COMPANY_SHARE, DIRECT_SHARE, GULLAK_CUT, POOL_SHARE, PRICE as GULLAK_PRICE, buy_gullak
+from gullakEngine import (COMPANY_SHARE, DIRECT_SHARE, GULLAK_CUT, NEW_LEVELS, NEW_POOL_SHARE, POOL_SHARE,
+                          PRICE as GULLAK_PRICE, buy_gullak, new_plan_on, start_new_plan)
 from mlmEngine import company_add, wallet_move
 from models import responses as R
-from models.model import GullakBuyModel, GullakDepositModel
+from models.model import GullakBuyModel, GullakDepositModel, GullakNewPlanModel
 
 gullakApi = APIRouter()
 
@@ -83,6 +84,15 @@ async def _autopool_for(user_id: int) -> Dict:
             "held_for_me": rupees(row["held"]), "line_spots": row["line_spots"]}
 
 
+async def _split() -> Dict:
+    if await new_plan_on():
+        return {"new_plan": True, "sponsor": rupees(NEW_LEVELS[1]),
+                "levels_2_to_15": rupees(sum(NEW_LEVELS.values()) - NEW_LEVELS[1]), "autopool": rupees(NEW_POOL_SHARE),
+                "company": 0, "cut_percent": GULLAK_CUT}
+    return {"new_plan": False, "sponsor": rupees(DIRECT_SHARE), "levels_2_to_15": 0, "autopool": rupees(POOL_SHARE),
+            "company": rupees(COMPANY_SHARE), "cut_percent": GULLAK_CUT}
+
+
 @gullakApi.get("/gullak", response_model=R.Envelope[R.GullakView])
 async def my_gullak(user=Depends(tokenRequired())):
     s = await _settings()
@@ -95,8 +105,7 @@ async def my_gullak(user=Depends(tokenRequired())):
     return respond({"msg": "", "status": 200, "data": {
         "enabled": s["enabled"], "opened_at": acc["opened_at"] if acc else None,
         "price": rupees(GULLAK_PRICE), "request": dict(req) if req else None, "autopool": await _autopool_for(user["id"]),
-        "split": {"sponsor": rupees(DIRECT_SHARE), "autopool": rupees(POOL_SHARE), "company": rupees(COMPANY_SHARE),
-                  "cut_percent": GULLAK_CUT},
+        "split": await _split(),
         "opening_charge": rupees(s["opening_charge"]), "deposit_charge_percent": s["deposit_charge_percent"],
         "interest_percent": s["interest_percent"], "min_months": s["min_months"],
         "min_deposit": rupees(s["min_deposit"]),
@@ -192,7 +201,9 @@ async def admin_gullak(admin=Depends(tokenRequired(["ADMIN"]))):
         "(SELECT next_position - 1 FROM autopool_counter WHERE id = 1) AS line_spots, "
         "(SELECT count(*) FROM autopool_nodes WHERE children = 2) AS full_spots, "
         "(SELECT coalesce(sum(amount), 0)::bigint FROM company_ledger WHERE type = 'autopool_held') AS autopool_held, "
-        "(SELECT coalesce(sum(amount), 0)::bigint FROM company_ledger WHERE type = 'gullak_hold') AS sponsor_held")
+        "(SELECT coalesce(sum(amount), 0)::bigint FROM company_ledger WHERE type = 'gullak_hold') AS sponsor_held, "
+        "(SELECT new_plan_at FROM autopool_counter WHERE id = 1) AS new_plan_at, "
+        "(SELECT pool_share FROM autopool_counter WHERE id = 1) AS pool_share")
     today = today_ist()
     owed = sum(interest_on(d, today)[0] for d in await cpo.fetch_all(
         "SELECT amount, interest_percent, interest_from, created_at FROM gullak_deposits WHERE status = 'active'"))
@@ -201,4 +212,16 @@ async def admin_gullak(admin=Depends(tokenRequired(["ADMIN"]))):
         "held": rupees(row["held"]), "interest_paid": rupees(row["interest_paid"]), "charges": rupees(row["charges"]),
         "interest_if_all_withdrawn_today": rupees(owed), "line_spots": row["line_spots"],
         "full_spots": row["full_spots"], "autopool_held": rupees(row["autopool_held"]),
-        "sponsor_share_held": rupees(row["sponsor_held"])}})
+        "sponsor_share_held": rupees(row["sponsor_held"]), "new_plan_on": row["new_plan_at"] is not None,
+        "new_plan_at": row["new_plan_at"], "spot_share": rupees(row["pool_share"])}})
+
+
+@gullakApi.post("/admin/gullak/new-plan", response_model=R.Envelope[R.NoData])
+async def admin_start_new_plan(body: GullakNewPlanModel, admin=Depends(tokenRequired(["ADMIN"]))):
+    """Switches the ₹100 plan on (bhaiya 22-23 Dec): ₹70 to 15 levels + ₹30 autopool. Once, never back. Only after
+    the lawyer's written opinion (HANDOFF §5). The admin types START to confirm."""
+    async with cpo.transaction() as conn:
+        done = await start_new_plan(conn, admin["id"])
+        await audit(conn, admin["id"], "gullak_new_plan", None, done)
+    return respond({"msg": f"The ₹100 plan is on. {done['spots_waiting']} spots waiting in the line are now ₹30 "
+                           f"each; ₹{rupees(done['to_company']):g} moved to company income.", "status": 200})

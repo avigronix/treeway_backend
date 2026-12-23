@@ -16,6 +16,17 @@ Money: company_ledger 'gullak_in' +₹100 per Gullak, 'gullak_company' ₹10 of 
 −₹50 per full spot (members' money waiting in the line, kept out of profit). 'gullak_hold' +₹40 / −₹40 for an inactive
 sponsor's share. Paid from a wallet: the wallet row 'gullak_buy' −₹100 (ref gullak:buy:{user}).
 Every step runs inside the approval's transaction; every credit has a fixed ref, so nothing is paid twice.
+
+₹100 plan (bhaiya 22-23 Dec, HANDOFF §5), switched on ONCE by an admin (start_new_plan; autopool_counter.new_plan_at):
+- ₹70 to 15 levels: L1 ₹30 (the referral, 'gullak_direct'), L2 ₹7, L3 ₹6, L4 ₹5, L5 ₹4, L6 ₹3, L7-L12 ₹2, L13-L15 ₹1
+  ('gullak_level'); the same 11% Gullak cut. ₹30 into the autopool. No company ₹10.
+- Only a "Gullak holder" earns it: a member (active OR inactive) who has a Gullak. Not a holder / blocked / removed /
+  the company ID: that level's money goes to the company. No hold any more (the old holds are still released).
+- A level opens with "paid" directs (holder: a Gullak OR ₹987-active, not blocked / removed): 1 = L1-L7, 2 = L1-L15.
+  The buyer is already counted for their sponsor, so L1 is always open for a holder. Closed level -> company.
+- The autopool: every spot, old ones too, is now worth ₹30 (a full spot pays ₹30 and makes a ₹30 spot). At the
+  switch the ₹20 more that each spot still waiting in the line had (₹50 -> ₹30) goes to the company
+  ('autopool_cutover'), so 'autopool_held' stays exactly ₹30 x the spots still waiting.
 """
 
 from typing import Dict, Optional
@@ -30,6 +41,65 @@ COMPANY_SHARE = PRICE - DIRECT_SHARE - POOL_SHARE   # ₹10 company income
 # Gullak income's cut (bhaiya, 4 Dec): 2% TDS + 4% service + 5% Single Leg = 11% (other incomes keep 2 + 3 + 5).
 # An inactive earner's 5% goes to the pool too; the Single Leg line has only activated IDs, so it ends with the company.
 GULLAK_CUT = {"tds": 2, "service": 4, "single_leg": 5}
+
+# ₹100 plan (bhaiya 22-23 Dec).
+NEW_POOL_SHARE = 3000   # ₹30 into the autopool; every spot (old ones too) is worth ₹30 after the switch
+NEW_LEVELS = {1: 3000, 2: 700, 3: 600, 4: 500, 5: 400, 6: 300, **{lv: 200 for lv in range(7, 13)},
+              **{lv: 100 for lv in range(13, 16)}}
+assert sum(NEW_LEVELS.values()) + NEW_POOL_SHARE == PRICE, "₹70 levels + ₹30 autopool = ₹100"
+LEVELS_FIRST_DIRECT = 7   # 1 paid direct opens L1-L7, the 2nd opens L8-L15
+
+# A direct who has "paid" in the ₹100 plan: bought the Gullak or ₹987-active, and not blocked / removed.
+PAID_DIRECT_SQL = ("c.role = 'USER' AND (c.status = 'active' OR (c.status = 'inactive' AND "
+                   "EXISTS (SELECT 1 FROM gullak_accounts g WHERE g.user_id = c.id)))")
+# A Gullak holder who can earn: a member, active or inactive, with a Gullak.
+HOLDER_SQL = ("m.role = 'USER' AND m.status IN ('active', 'inactive') AND "
+              "EXISTS (SELECT 1 FROM gullak_accounts g WHERE g.user_id = m.id)")
+
+
+def new_levels_need(level: int) -> int:
+    """Paid directs a Gullak holder needs to earn at this level of the ₹100 plan."""
+    return 1 if level <= LEVELS_FIRST_DIRECT else 2
+
+
+# A direct who has not paid (for the 2-at-a-time limit): never ₹987-activated, no Gullak, not removed (a blocked one
+# still takes a place: it can be unblocked).
+UNPAID_DIRECTS_MAX = 2
+UNPAID_DIRECTS_SQL = ("SELECT count(*) FROM users c WHERE c.sponsor_id = $1 AND c.role = 'USER' "
+                      "AND c.activated_at IS NULL AND c.status <> 'removed' "
+                      "AND NOT EXISTS (SELECT 1 FROM gullak_accounts g WHERE g.user_id = c.id)")
+
+
+async def gullak_status(user: Dict) -> Dict:
+    """For the member's screens (/users/me): is the ₹100 plan on, does this member hold a Gullak, and how far their
+    ₹100-plan levels are open. unpaid_max None = no limit (₹987-active)."""
+    on = await new_plan_on()
+    has = bool(await cpo.fetch_val("SELECT 1 FROM gullak_accounts WHERE user_id = $1", user["id"]))
+    holder = on and has and user["role"] == "USER" and user["status"] in ("active", "inactive")
+    paid = unpaid = 0
+    if holder:
+        paid = await cpo.fetch_val(f"SELECT count(*) FROM users c WHERE c.sponsor_id = $1 AND {PAID_DIRECT_SQL}",
+                                   user["id"])
+        unpaid = await cpo.fetch_val(UNPAID_DIRECTS_SQL, user["id"])
+    return {"plan_on": on, "has_gullak": has, "holder": holder, "paid_directs": paid, "unpaid_directs": unpaid,
+            "unpaid_max": UNPAID_DIRECTS_MAX if holder and user["status"] != "active" else None,
+            "levels_open": 0 if not holder else 15 if paid >= 2 else LEVELS_FIRST_DIRECT if paid >= 1 else 0}
+
+
+async def new_plan_on(conn=None) -> bool:
+    """The ₹100 plan is switched on (read from the database, never from the settings cache)."""
+    return bool(await cpo.fetch_val("SELECT new_plan_at IS NOT NULL FROM autopool_counter WHERE id = 1", conn=conn))
+
+
+async def inactive_holder(u: Dict, conn=None) -> bool:
+    """A member who is not ₹987-active but may use the ₹100 plan's money (bhaiya 23 Dec): plan on, role USER,
+    status inactive, has a Gullak. Such a member may withdraw and buy from the shop with the Income Wallet."""
+    return u["status"] == "inactive" and u["role"] == "USER" and await new_plan_on(conn) and \
+        bool(await cpo.fetch_val("SELECT 1 FROM gullak_accounts WHERE user_id = $1", u["id"], conn=conn))
+
+
+async def not_active_msg(conn=None) -> str:
+    return "Activate your ID or buy the ₹100 Gullak first." if await new_plan_on(conn) else "Activate your ID first."
 
 
 def parent_of(position: int) -> int:
@@ -63,6 +133,13 @@ async def buy_gullak(conn, user_id: int, payment_request_id: Optional[int], s: O
         fail(409, "This member already has a Gullak. Reject this request (the money goes back by bank).")
 
     meta = {"from": user["user_code"], "from_name": user["full_name"], "payment_request": payment_request_id}
+    # Under the autopool lock: the switch (start_new_plan) takes the same lock, so this buy sees one plan only.
+    if await new_plan_on(conn):
+        await company_add(conn, "gullak_in", PRICE, f"gullak:in:{user_id}", user_id, {**meta, "plan": 100})
+        await _pay_levels(conn, user_id, meta, s)
+        await company_add(conn, "autopool_held", NEW_POOL_SHARE, f"ap:in:{user_id}", user_id, meta)
+        return await place_in_autopool(conn, user_id, "bought", s)
+
     await company_add(conn, "gullak_in", PRICE, f"gullak:in:{user_id}", user_id, meta)
     await company_add(conn, "gullak_company", COMPANY_SHARE, f"gullak:co:{user_id}", user_id, meta)
 
@@ -85,6 +162,50 @@ async def buy_gullak(conn, user_id: int, payment_request_id: Optional[int], s: O
     return await place_in_autopool(conn, user_id, "bought", s)
 
 
+async def _pay_levels(conn, buyer_id: int, meta: Dict, s: Dict):
+    """₹100 plan: ₹70 up to 15 levels. The buyer's Gullak row is already in, so the buyer counts as their
+    sponsor's paid direct."""
+    uplines = await cpo.fetch_all(
+        f"SELECT u.level, u.ancestor_id, ({HOLDER_SQL}) AS ok, d.n AS directs "
+        "FROM user_uplines u JOIN users m ON m.id = u.ancestor_id "
+        f"LEFT JOIN LATERAL (SELECT count(*)::int AS n FROM users c WHERE c.sponsor_id = m.id AND {PAID_DIRECT_SQL}) d "
+        f"  ON {HOLDER_SQL} "
+        "WHERE u.user_id = $1 AND u.level <= 15", buyer_id, conn=conn)
+    by_level = {r["level"]: r for r in uplines}
+    for level, amount in NEW_LEVELS.items():
+        up = by_level.get(level)
+        # L2-L15 never carry the buyer's name or ID (bhaiya 23 Dec: "Level N · ₹X" only); the ref keeps the buyer.
+        lmeta = {**(meta if level == 1 else {}), "level": level, "plan": 100}
+        opened = bool(up and up["ok"]) and up["directs"] >= new_levels_need(level)
+        if up and up["ok"] and not opened:
+            lmeta |= {"locked": True, "directs": up["directs"], "need": new_levels_need(level)}
+        type_, ref = ("gullak_direct", f"gkdirect:{buyer_id}") if level == 1 else \
+            ("gullak_level", f"gklvl:{buyer_id}:{level}")
+        await credit_income(conn, up["ancestor_id"] if up else None, amount, type_, ref, lmeta, eligible=opened,
+                            s=s, cut=GULLAK_CUT)
+
+
+async def start_new_plan(conn, admin_id: int) -> Dict:
+    """The admin switches the ₹100 plan on, once (never back). Spots still waiting in the line were worth ₹50; from
+    now every spot is worth ₹30, so the ₹20 more each of them had goes to the company now."""
+    await cpo.advisory_lock(conn, "autopool")
+    c = await cpo.fetch_one("SELECT pool_share, new_plan_at FROM autopool_counter WHERE id = 1 FOR UPDATE", conn=conn)
+    if c["new_plan_at"] is not None:
+        fail(409, "The ₹100 plan is already on.", "AlreadyOn")
+    held = await cpo.fetch_val("SELECT coalesce(sum(amount), 0)::bigint FROM company_ledger "
+                               "WHERE type = 'autopool_held'", conn=conn)
+    if held < 0 or held % POOL_SHARE:
+        raise RuntimeError(f"autopool held {held} is not a whole number of ₹50 spots")
+    waiting = held // POOL_SHARE
+    extra = held - waiting * NEW_POOL_SHARE
+    meta = {"spots_waiting": waiting, "old_share": POOL_SHARE, "new_share": NEW_POOL_SHARE, "by": admin_id}
+    await company_add(conn, "autopool_held", -extra, "ap:cutover", None, meta)
+    await company_add(conn, "autopool_cutover", extra, "ap:cutover:co", None, meta)
+    await cpo.execute("UPDATE autopool_counter SET pool_share = $1, new_plan_at = now() WHERE id = 1",
+                      NEW_POOL_SHARE, conn=conn)
+    return {"spots_waiting": waiting, "to_company": extra}
+
+
 def row_start(position: int) -> bool:
     """1, 2, 4, 8, 16 ... : the first spot of a row of the line."""
     return position & (position - 1) == 0
@@ -93,15 +214,16 @@ def row_start(position: int) -> bool:
 async def _put(conn, user_id: Optional[int], kind: str, from_node: Optional[int], s: Dict) -> int:
     """One spot at the next free place. If that makes its parent full, the parent's owner is paid now and the
     owner's new spot goes to the waiting list (placed at the start of the next row)."""
-    position = await cpo.fetch_val("UPDATE autopool_counter SET next_position = next_position + 1 WHERE id = 1 "
-                                   "RETURNING next_position - 1", conn=conn)
+    c = await cpo.fetch_one("UPDATE autopool_counter SET next_position = next_position + 1 WHERE id = 1 "
+                            "RETURNING next_position - 1 AS position, pool_share", conn=conn)
+    position = c["position"]
     await cpo.insertion("autopool_nodes", {"position": position, "user_id": user_id, "kind": kind,
                                            "from_node": from_node}, conn=conn, returning=None)
     parent = await cpo.fetch_one(
         "UPDATE autopool_nodes SET children = children + 1, full_at = CASE WHEN children + 1 = 2 THEN now() END "
         "WHERE position = $1 RETURNING id, position, user_id, children", parent_of(position), conn=conn)
     if parent and parent["children"] == 2:
-        owner, new_kind = await _spot_full(conn, parent, s)
+        owner, new_kind = await _spot_full(conn, parent, s, c["pool_share"])
         await cpo.insertion("autopool_waiting", {"user_id": owner, "kind": new_kind, "from_node": parent["id"]},
                             conn=conn, returning=None)
     return position
@@ -120,20 +242,21 @@ async def place_in_autopool(conn, user_id: Optional[int], kind: str, s: Dict) ->
     return await _put(conn, user_id, kind, None, s)
 
 
-async def _spot_full(conn, node: Dict, s: Dict) -> tuple:
-    """A spot got its 2: ₹50 to its owner (or the company) now. Returns (owner of the new spot, its kind)."""
+async def _spot_full(conn, node: Dict, s: Dict, share: int) -> tuple:
+    """A spot got its 2: `share` (₹50 old plan, ₹30 new) to its owner (or the company) now.
+    Returns (owner of the new spot, its kind)."""
     ref = f"ap:{node['id']}"
     meta = {"spot": node["position"], "node_id": node["id"]}
-    await company_add(conn, "autopool_held", -POOL_SHARE, f"ap:out:{node['id']}", node["user_id"], meta)
+    await company_add(conn, "autopool_held", -share, f"ap:out:{node['id']}", node["user_id"], meta)
     state = await _owner_state(conn, node["user_id"])
     if state == "earn":
-        await credit_income(conn, node["user_id"], POOL_SHARE, "autopool_income", ref, meta, eligible=True, s=s,
+        await credit_income(conn, node["user_id"], share, "autopool_income", ref, meta, eligible=True, s=s,
                             cut=GULLAK_CUT)
         return node["user_id"], "regen"
     if node["user_id"] is None:
-        await company_add(conn, "autopool_company", POOL_SHARE, ref, None, meta)
+        await company_add(conn, "autopool_company", share, ref, None, meta)
     else:   # blocked / removed owner: like other income, the company takes it, and the new spot
-        await company_add(conn, "lapse_autopool_income", POOL_SHARE, f"lapse:{ref}", None,
+        await company_add(conn, "lapse_autopool_income", share, f"lapse:{ref}", None,
                           {**meta, "for_user": node["user_id"]})
     return None, "company"
 

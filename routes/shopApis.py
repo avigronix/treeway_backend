@@ -1,7 +1,8 @@
 """Shop, courier and orders (SRS 6, Vinay 15 Oct 2026).
 
 - Up to ₹2,000 of products (MRP) per order, paid from the Product Wallet; a shortfall comes from the Fund
-  Wallet, then the Income Wallet. Not enough in total -> no order.
+  Wallet, then the Income Wallet. Not enough in total -> no order. An inactive Gullak holder (₹100 plan on,
+  bhaiya 23 Dec "A option sahi hai") pays from the Income Wallet only; other inactive IDs cannot order.
 - Courier: paid separately by UPI to the company QR (UTR + screenshot), once per order. The server works out
   the charge from the pincode: admin's pincode rate, else the state rate (UP ₹90, others ₹150).
   The state comes from the pincode (India Post data if imported, else the PIN prefix rule).
@@ -16,6 +17,7 @@
 import asyncpg
 
 from base import *
+from gullakEngine import inactive_holder, not_active_msg
 from mlmEngine import wallet_move
 from models import responses as R
 from models.model import (CourierRateModel, CourierRefundModel, CourierReviewModel, OrderCancelModel, OrderPreviewModel,
@@ -32,13 +34,29 @@ PIN_RE = re.compile(r"^[1-9]\d{5}$")
 WALLET_ORDER = ("product", "fund", "income")
 
 
-def split_payment(bal: Dict, total: int) -> Dict[str, int]:
-    """Product first, then Fund, then Income (paise). The order and its preview use this one function."""
+def split_payment(bal: Dict, total: int, wallets=WALLET_ORDER) -> Dict[str, int]:
+    """Product first, then Fund, then Income (paise), using only `wallets`. The order and its preview use this."""
     paid, left = {}, total
     for w in WALLET_ORDER:
-        paid[w] = min(bal[w], left)
+        paid[w] = min(bal[w], left) if w in wallets else 0
         left -= paid[w]
     return paid
+
+
+async def shop_wallets(user: Dict, conn=None) -> tuple:
+    """The wallets a member may pay the shop from: all three when ₹987-active, only the Income Wallet for an
+    inactive Gullak holder (₹100 plan on). Anyone else: 403."""
+    if user["status"] == "active":
+        return WALLET_ORDER
+    if await inactive_holder(user, conn):
+        return ("income",)
+    fail(403, await not_active_msg(conn), "Inactive")
+
+
+async def shop_member(user=Depends(tokenRequired())) -> Dict:
+    """Checkout routes: 403 for an ID that may not order, before the body or an upload is read."""
+    await shop_wallets(user)
+    return user
 
 
 # ================================================================ courier
@@ -115,9 +133,10 @@ async def courier_charge(pincode: str = Query(..., max_length=6), user=Depends(t
 
 
 @shopApi.post("/shop/orders/preview", response_model=R.Envelope[R.OrderPreview])
-async def order_preview(body: OrderPreviewModel, user=Depends(tokenRequired(activeOnly=True))):
+async def order_preview(body: OrderPreviewModel, user=Depends(shop_member)):
     """Checkout (Vinay, 27 Oct: "my Income Wallet money is not used"): the products' total and how the wallets
     pay it, Product first, then Fund, then Income, with the same split the order uses. Nothing is held."""
+    wallets = await shop_wallets(user)
     s = await get_settings()
     products = {p["id"]: p for p in await cpo.fetch_all(
         "SELECT id, mrp, stock, is_active, name FROM products WHERE id = ANY($1::bigint[])",
@@ -129,17 +148,17 @@ async def order_preview(body: OrderPreviewModel, user=Depends(tokenRequired(acti
             fail(400, "A product in your cart is not available any more.")
         total += p["mrp"] * i.qty
     bal = await cpo.fetch_one("SELECT product, fund, income FROM wallets WHERE user_id = $1", user["id"])
-    pays = split_payment(bal, total)
+    pays = split_payment(bal, total, wallets)
     short = max(0, total - sum(pays.values()))
     return respond({"msg": "", "status": 200, "data": {
         "items_total": rupees(total), "order_max": rupees(s["shop"]["order_max"]),
         "over_max": total > s["shop"]["order_max"],
         "wallets": {w: rupees(bal[w]) for w in WALLET_ORDER}, "pays": {w: rupees(pays[w]) for w in WALLET_ORDER},
-        "short": rupees(short)}})
+        "short": rupees(short), "income_only": wallets == ("income",)}})
 
 
 @shopApi.post("/shop/orders", response_model=R.Envelope[R.OrderPlaced], status_code=201)
-async def place_order(request: Request, user=Depends(tokenRequired(activeOnly=True))):
+async def place_order(request: Request, user=Depends(shop_member)):
     """Form fields: items (JSON [{product_id, qty}]), name, mobile, address, pincode, courier_utr; file: receipt."""
     from models.model import OrderFormModel
 
@@ -150,6 +169,7 @@ async def place_order(request: Request, user=Depends(tokenRequired(activeOnly=Tr
     try:
         async with cpo.transaction() as conn:
             await cpo.execute("SELECT 1 FROM wallets WHERE user_id = $1 FOR UPDATE", user["id"], conn=conn)
+            wallets = await shop_wallets(user, conn)
             if await _utr_used(data["courier_utr"], conn):
                 fail(409, "This UTR is already used. Please check the number.")
             ids = sorted(i["product_id"] for i in items)
@@ -174,9 +194,10 @@ async def place_order(request: Request, user=Depends(tokenRequired(activeOnly=Tr
                 fail(400, f"You can order up to ₹{rupees(s['shop']['order_max']):,.0f} at a time.")
 
             bal = await cpo.fetch_one("SELECT product, fund, income FROM wallets WHERE user_id = $1", user["id"], conn=conn)
-            if bal["product"] + bal["fund"] + bal["income"] < total:
-                fail(400, "Not enough money in your wallets for this order.")
-            paid = split_payment(bal, total)
+            if sum(bal[w] for w in wallets) < total:
+                fail(400, "Not enough money in your Income Wallet for this order." if wallets == ("income",)
+                     else "Not enough money in your wallets for this order.")
+            paid = split_payment(bal, total, wallets)
 
             quote = await courier_quote(data["pincode"], conn)
             order_no = "TW-ORD-" + str(await cpo.fetch_val("SELECT nextval('order_no_seq')", conn=conn))

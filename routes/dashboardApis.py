@@ -150,8 +150,10 @@ async def profit_and_loss(month: Optional[str] = None, admin=Depends(tokenRequir
     other_income = (c.get("service", 0) + lapses + c.get("s3_company", 0) + c.get("p2p_fee", 0)
                     + c.get("admin_debit", 0) + c.get("reversal", 0) + c.get("single_leg_company", 0))
     other_income += c.get("royalty_company", 0) + c.get("s3_level_company", 0) + c.get("gullak_charge", 0)
-    other_income += c.get("autopool_company", 0)
-    gullak_in = c.get("gullak_in", 0)            # ₹100 each: ₹40 sponsor + ₹50 autopool go on, ₹10 stays
+    other_income += c.get("autopool_company", 0) + c.get("autopool_cutover", 0)
+    # ₹100 each. Old plan: ₹40 sponsor + ₹50 autopool go on, ₹10 stays. ₹100 plan: all ₹100 goes on (closed
+    # levels come back as lapse_ income).
+    gullak_in = c.get("gullak_in", 0)
     gullak_out = gullak_in - c.get("gullak_company", 0)
     shop_sales = shop["fund"] + shop["income"]            # Product Wallet spend is not counted as a sale
     if s["shop_sales_in_profit"]:
@@ -173,7 +175,8 @@ async def profit_and_loss(month: Optional[str] = None, admin=Depends(tokenRequir
                            "royalty_leftover": rupees(c.get("royalty_company", 0)),
                            "s3_level_leftover": rupees(c.get("s3_level_company", 0)),
                            "gullak_charges": rupees(c.get("gullak_charge", 0)),
-                           "autopool_company_spots": rupees(c.get("autopool_company", 0))},
+                           "autopool_company_spots": rupees(c.get("autopool_company", 0)),
+                           "autopool_plan_switch": rupees(c.get("autopool_cutover", 0))},
         "kept_out": {k: rupees(c.get(k, 0)) for k in KEPT_OUT},
         "profit": rupees(profit),
         # For information (not in the profit above): what the shop sold and which wallets paid for it.

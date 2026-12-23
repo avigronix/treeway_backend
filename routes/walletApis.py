@@ -4,7 +4,7 @@ from adminApproval import ask_second_admin, needs_second_admin, waiting_response
 import alarms
 from base import *
 from models import responses as R
-from gullakEngine import PRICE as GULLAK_PRICE, buy_gullak
+from gullakEngine import PRICE as GULLAK_PRICE, buy_gullak, inactive_holder, not_active_msg
 from mlmEngine import activate_user, company_add, issue_pins, wallet_move
 from models.model import AdminDebitModel, P2PModel, PaymentRequestModel, ReviewModel, WithdrawModel, WithdrawReviewModel
 
@@ -271,11 +271,18 @@ async def review_payment_request(reqId: int, body: ReviewModel, admin=Depends(to
 
 
 # ================================================================ withdrawal
+async def _can_withdraw(u: Dict) -> bool:
+    """₹987-active, or (₹100 plan on) an inactive Gullak holder (bhaiya 23 Dec). An inactive member's Income Wallet
+    only ever gets the Gullak plan's money (referral, levels, autopool) and their own Gullak savings back: the
+    ₹987 plan's income lapses to the company, P2P goes only to active IDs."""
+    return u["status"] == "active" or await inactive_holder(u)
+
+
 async def _withdraw_checks(user_id: int, amount: Optional[int] = None) -> Dict:
     s = await get_settings()
     u = await cpo.fetch_one("SELECT * FROM users WHERE id = $1", user_id)
-    if u["status"] != "active":
-        fail(403, "Activate your ID first.")
+    if not await _can_withdraw(u):
+        fail(403, await not_active_msg())
     # Bank OR UPI (UPI ID or QR) is enough (Vinay, 4 Dec); PAN always.
     if not u["pan"] or not ((u["bank_account"] and u["bank_ifsc"]) or u["upi_id"] or u["upi_qr"]):
         fail(400, "Add your PAN and your bank details or UPI first.")
@@ -300,14 +307,14 @@ async def _withdraw_checks(user_id: int, amount: Optional[int] = None) -> Dict:
 
 
 @walletApi.post("/wallet/withdrawal/otp", response_model=R.Envelope[R.MaskedEmail])
-async def withdrawal_otp(user=Depends(tokenRequired(activeOnly=True))):
+async def withdrawal_otp(user=Depends(tokenRequired())):
     u = await _withdraw_checks(user["id"])
     await issue_otp("withdraw", u, u["email"])
     return respond({"msg": "OTP sent to your email.", "status": 200, "data": {"email": mask_email(u["email"])}})
 
 
 @walletApi.post("/wallet/withdrawal", response_model=R.Envelope[R.Created], status_code=201)
-async def withdrawal_request(body: WithdrawModel, user=Depends(tokenRequired(activeOnly=True))):
+async def withdrawal_request(body: WithdrawModel, user=Depends(tokenRequired())):
     amount = to_paise(body.amount)
     u = await _withdraw_checks(user["id"], amount)
     await check_otp("withdraw", user["id"], body.otp)

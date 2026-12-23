@@ -100,6 +100,17 @@ class TokenOnly(Out):
     token: str
 
 
+class GullakStatus(Out):
+    """₹100 Gullak plan for this member (bhaiya 23 Dec)."""
+    plan_on: bool = Field(description="An admin switched the ₹100 plan on")
+    has_gullak: bool
+    holder: bool = Field(description="Earns the ₹100 plan (plan on + has a Gullak + not blocked)")
+    paid_directs: int = Field(description="Directs with a Gullak or ₹987-active (not blocked / removed)")
+    unpaid_directs: int
+    unpaid_max: Optional[int] = Field(description="Unpaid directs allowed at a time; null = no limit (₹987-active)")
+    levels_open: int = Field(description="₹100-plan levels open: 0, 7 (1 paid direct) or 15 (2)")
+
+
 class Me(PublicUser):
     sponsor_code: Optional[str]
     sponsor_name: Optional[str]
@@ -112,7 +123,8 @@ class Me(PublicUser):
     upi_id: Optional[str]
     upi_qr: Optional[str] = Field(description="Private file: GET /api/v1/files/{upi_qr}")
     upi_updated_at: Optional[datetime]
-    referral_link: Optional[str] = Field(description="Only for active IDs")
+    referral_link: Optional[str] = Field(description="₹987-active IDs, and Gullak holders once the ₹100 plan is on")
+    gullak: GullakStatus
 
 
 class MobileCheck(Out):
@@ -126,6 +138,7 @@ class TeamLevel(Out):
 
 
 class TeamSummary(Out):
+    only_directs: bool = Field(description="Not ₹987-active: only directs are shown (bhaiya 23 Dec)")
     directs: int
     active_directs: int
     team: int
@@ -147,6 +160,7 @@ class TeamMember(Out):
     sponsor_code: Optional[str]
     team_size: int = Field(description="Active team at full depth, as of last night (rank job)")
     payment_pending: bool
+    has_gullak: bool = Field(description="Bought the ₹100 Gullak (a paid direct in the ₹100 plan)")
 
 
 class MemberLookup(Out):
@@ -727,6 +741,7 @@ class PnlCompanyIncome(Out):
     s3_level_leftover: float
     gullak_charges: float
     autopool_company_spots: float
+    autopool_plan_switch: float = Field(description="₹100 plan switch: the ₹20 more each waiting ₹50 spot had")
 
 
 class PnlKeptOut(Out):
@@ -1352,6 +1367,7 @@ class OrderPreview(Out):
     wallets: WalletSplit = Field(description="What is in each wallet now")
     pays: WalletSplit = Field(description="What each wallet pays: Product first, then Fund, then Income")
     short: float = Field(description="Missing amount; 0 = the wallets cover it")
+    income_only: bool = Field(description="An inactive Gullak holder: only the Income Wallet pays")
 
 
 class OrderPlaced(Out):
@@ -1869,8 +1885,10 @@ class GullakCut(Out):
 
 
 class GullakSplit(Out):
-    """Where the ₹100 goes (bhaiya, 4 Dec) and the cut on Gullak income (2 + 4 + 5 = 11%)."""
+    """Where the ₹100 goes (bhaiya, 4 Dec; ₹100 plan 23 Dec) and the cut on Gullak income (2 + 4 + 5 = 11%)."""
+    new_plan: bool = Field(description="₹100 plan on: sponsor ₹30 + levels 2-15 ₹40 + autopool ₹30")
     sponsor: float
+    levels_2_to_15: float = Field(description="0 in the old plan")
     autopool: float
     company: float
     cut_percent: GullakCut
@@ -1919,8 +1937,11 @@ class AdminGullak(Out):
     interest_if_all_withdrawn_today: float
     line_spots: int = Field(description="Autopool spots so far (spot 1 = company)")
     full_spots: int
-    autopool_held: float = Field(description="₹50s waiting in the line (members' money)")
+    autopool_held: float = Field(description="Spot money waiting in the line (members' money): ₹50 a spot, ₹30 after the ₹100 plan switch")
     sponsor_share_held: float = Field(description="Sponsors' ₹50s held until those sponsors are activated")
+    new_plan_on: bool = Field(description="₹100 plan (₹70 to 15 levels + ₹30 autopool) is on")
+    new_plan_at: Optional[datetime] = Field(description="When an admin switched the ₹100 plan on (null = old plan)")
+    spot_share: float = Field(description="What one autopool spot pays now: ₹50 old plan, ₹30 ₹100 plan")
 
 
 # ================================================================ cash book
