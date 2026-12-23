@@ -14,6 +14,7 @@ from models import responses as R
 from models.model import CashBookEntryModel, CashBookMemberModel, CashBookNameModel, cb_mobile
 
 cashbookApi = APIRouter(prefix="/cashbook")
+cashbookAdminApi = APIRouter(prefix="/admin/cashbook")
 
 NOT_FOUND = "This book was not found or is not shared with you."
 VIEW_ONLY = "This book is view only for you."
@@ -318,3 +319,52 @@ async def notifications_read(user=Depends(tokenRequired())):
     me = await _my_mobile(user)
     await cpo.execute("UPDATE cb_notifications SET read_at = now() WHERE mobile = $1 AND read_at IS NULL", me)
     return respond({"msg": "", "status": 200})
+
+
+# ================================================================ admin: who uses the Cash Book
+# Vinay 23 Dec: Admin → Cash Book → "Users". Only use (when started, how many businesses / books / entries, last
+# entry), never amounts, remarks or business / book names: the Cash Book is the member's own notebook.
+# A user = a mobile that made at least one business. The account is matched by mobile (as everywhere in the
+# Cash Book); a number with no account now (mobile changed, ID removed) still shows, without a name.
+_OWNERS = (
+    "SELECT o.owner_mobile AS mobile, o.started, o.businesses, u.user_code, u.full_name, u.role, u.status, "
+    "o.first_id AS _k FROM (SELECT owner_mobile, min(created_at) AS started, min(id) AS first_id, "
+    "count(*) AS businesses FROM cb_businesses GROUP BY owner_mobile) o "
+    "LEFT JOIN LATERAL (SELECT user_code, full_name, role, status FROM users WHERE mobile = o.owner_mobile "
+    "ORDER BY status = 'removed', id DESC LIMIT 1) u ON true")
+
+
+def _ist_midnight() -> datetime:
+    return datetime.combine(today_ist(), datetime.min.time(), IST)
+
+
+@cashbookAdminApi.get("/users", response_model=R.Envelope[R.Page[R.AdminCashBookUser]])
+async def admin_cashbook_users(search: Optional[str] = Query(None, max_length=40), page: int = 1, limit: int = 20,
+                               admin=Depends(tokenRequired(["ADMIN"]))):
+    """Newest Cash Book user first. Counts are worked out only for the rows of this page."""
+    sql, args = f"SELECT * FROM ({_OWNERS}) x", []
+    q = (search or "").strip()
+    if q:
+        args.append(f"%{q}%")
+        sql += " WHERE x.user_code ILIKE $1 OR x.full_name ILIKE $1 OR x.mobile LIKE $1"
+    data = await cpo.paginate(sql, *args, page=page, limit=limit)
+    mobiles = [r["mobile"] for r in data["rows"]]
+    counts = {r["owner_mobile"]: r for r in await cpo.fetch_all(
+        "SELECT b.owner_mobile, count(DISTINCT b.id) AS books, count(e.id) AS entries, max(e.created_at) AS last_entry "
+        "FROM cb_books b LEFT JOIN cb_entries e ON e.book_id = b.id WHERE b.owner_mobile = ANY($1::text[]) "
+        "GROUP BY b.owner_mobile", mobiles)} if mobiles else {}
+    for r in data["rows"]:
+        c = counts.get(r["mobile"], {})
+        r.update(books=c.get("books", 0), entries=c.get("entries", 0), last_entry=c.get("last_entry"))
+    return respond({"msg": "", "status": 200, "data": data})
+
+
+@cashbookAdminApi.get("/users/counts", response_model=R.Envelope[R.AdminCashBookCounts])
+async def admin_cashbook_counts(admin=Depends(tokenRequired(["ADMIN"]))):
+    since = _ist_midnight()
+    r = await cpo.fetch_one(
+        "SELECT (SELECT count(DISTINCT owner_mobile) FROM cb_businesses) AS users, "
+        "(SELECT count(*) FROM (SELECT owner_mobile FROM cb_businesses GROUP BY owner_mobile "
+        " HAVING min(created_at) >= $1) n) AS new_today, "
+        "(SELECT count(DISTINCT e.created_by_mobile) FROM cb_entries e WHERE e.created_at >= $1) AS wrote_today", since)
+    return respond({"msg": "", "status": 200, "data": dict(r)})

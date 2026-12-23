@@ -2043,5 +2043,24 @@ class CashBookNotificationsPage(Page[CashBookNotification]):
     pass
 
 
+class AdminCashBookUser(Out):
+    mobile: str = Field(description="The Cash Book follows the mobile")
+    user_code: Optional[str] = Field(description="null = no account has this mobile now")
+    full_name: Optional[str]
+    role: Optional[str]
+    status: Optional[str]
+    started: datetime = Field(description="First business made")
+    businesses: int
+    books: int
+    entries: int
+    last_entry: Optional[datetime] = Field(description="When the last entry was written; null = none yet")
+
+
+class AdminCashBookCounts(Out):
+    users: int = Field(description="Mobiles that made at least one business")
+    new_today: int = Field(description="Started the Cash Book today (IST)")
+    wrote_today: int = Field(description="Wrote at least one entry today (IST)")
+
+
 class CashBookUnread(Out):
     unread: int = Field(description="New notifications, counted up to 100")
